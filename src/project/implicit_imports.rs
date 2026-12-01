@@ -403,6 +403,8 @@ pub(super) fn compute_implicit_imports(analysis_map: &mut AnalysisMap, import_gr
     for (curr_module, implicit_imports) in implicit_imports_per_module {
         if let Some(output) = analysis_map.get_mut(&curr_module) {
             output.implicit_imports.extend(implicit_imports);
+            let window = &output.module_effects.patch_window_imports;
+            output.implicit_imports.extend(window.iter().copied());
         }
     }
 }

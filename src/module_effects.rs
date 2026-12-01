@@ -63,6 +63,10 @@ pub struct ModuleEffects {
     // The public names the module's own `.pyi` declares when its source binds none of them,
     // and where to report them.
     pub names_only_in_stub: Option<(Vec<Name>, TextRange)>,
+
+    // Modules bound by module-level imports and first read inside a block that patches
+    // process-wide state (`sys.stdout`, `os.environ`, ...); they must load before it.
+    pub patch_window_imports: AHashSet<ModuleName>,
 }
 
 impl ModuleEffects {
@@ -80,6 +84,7 @@ impl ModuleEffects {
             indirectly_called_methods: AHashMap::new(),
             eager_imports: AHashSet::new(),
             names_only_in_stub: None,
+            patch_window_imports: AHashSet::new(),
         }
     }
 

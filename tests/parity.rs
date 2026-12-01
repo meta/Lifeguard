@@ -1162,4 +1162,16 @@ class Child(Base):
             sorted_names(&run.analysis().summary.failing_modules),
         )
     }
+
+    #[test]
+    fn patch_window_import_agrees() {
+        assert_paths_agree_sharded(&[
+            (
+                "test_cli",
+                "from unittest import mock\nfrom pkg import cli\n\ndef test_help():\n    with mock.patch(\"sys.stdout\"):\n        cli.main()\n",
+            ),
+            ("pkg.__init__", ""),
+            ("pkg.cli", "def main():\n    pass\n"),
+        ]);
+    }
 }

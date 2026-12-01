@@ -5,6 +5,8 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+mod patch_window;
+
 use std::cell::OnceCell;
 use std::cell::RefCell;
 
@@ -2283,6 +2285,7 @@ impl<'a> Analyzer<'a> for SourceAnalyzer<'a> {
         self.cursor.enter_module_scope(&self.info.module_name);
         self.stmts(&self.parsed_module.ast.body, &mut output);
         self.check_names_only_in_stub(&mut output);
+        self.check_patch_windows(&mut output);
         mark_called_imports(&mut output);
         AnalyzedModule {
             module_effects: output,

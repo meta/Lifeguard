@@ -1521,4 +1521,26 @@ mod tests {
             "module importing a parse-failed module should have it in lazy_eligible deps"
         );
     }
+
+    /// The import read inside the patch window loads eagerly the first time it is imported.
+    #[test]
+    fn test_patch_window_import_guards_itself() {
+        let modules = vec![
+            (
+                "test_cli",
+                r#"
+            from unittest import mock
+            from pkg import cli
+
+            def test_help():
+                with mock.patch("sys.stdout"):
+                    cli.main()
+        "#,
+            ),
+            ("pkg.__init__", ""),
+            ("pkg.cli", "def main():\n    pass\n"),
+        ];
+        let result = run_lifeguard_analysis(&modules);
+        assert!(has_lazy_eligible_dep(&result, "pkg.cli", "pkg.cli"));
+    }
 }

@@ -99,4 +99,213 @@ mod tests {
             vec!["foo.qux.baz"],
         );
     }
+
+    fn check_test_module(code: &str, implicit: Vec<&str>) {
+        let modules = vec![
+            ("test_cli", code),
+            ("pkg.__init__", ""),
+            ("pkg.cli", "def main():\n    pass\n"),
+            ("other", "X = 1"),
+        ];
+        check_errors_and_implicit_imports(modules, vec![("test_cli", implicit)]);
+    }
+
+    /// A deferred import first read inside a `sys.stdout` patch loads with the mock installed.
+    #[test]
+    fn test_import_read_inside_stdout_patch() {
+        check_test_module(
+            r#"
+            from unittest import mock
+            from pkg import cli
+
+            def test_help():
+                with mock.patch("sys.stdout"):
+                    cli.main()
+        "#,
+            vec!["pkg", "pkg.cli"],
+        );
+    }
+
+    #[test]
+    fn test_import_read_inside_patch_decorator() {
+        check_test_module(
+            r#"
+            from unittest.mock import patch
+            from pkg import cli
+
+            @patch("sys.stderr")  # E: unknown-decorator-call
+            def test_help(stderr):
+                cli.main()
+        "#,
+            vec!["pkg", "pkg.cli"],
+        );
+    }
+
+    #[test]
+    fn test_import_read_inside_environ_and_redirect_windows() {
+        for window in [
+            "mock.patch.dict(os.environ, {\"A\": \"1\"})",
+            "mock.patch.object(sys, \"meta_path\", [])",
+            "contextlib.redirect_stdout(io.StringIO())",
+            "mock.patch.object(sys, \"argv\", [\"prog\"])",
+            "mock.patch(target=\"sys.stdout\")",
+            "mock.patch.dict(\"os.environ\", {})",
+        ] {
+            let code = format!(
+                r#"
+            import contextlib
+            import io
+            import os
+            import sys
+            from unittest import mock
+            from pkg import cli
+
+            def test_help():
+                with {window}:
+                    cli.main()
+        "#
+            );
+            check_test_module(&code, vec!["pkg", "pkg.cli"]);
+        }
+    }
+
+    /// A from-imported function is not a module: only its module is recorded.
+    #[test]
+    fn test_from_imported_function_records_its_module() {
+        check_test_module(
+            r#"
+            from unittest import mock
+            from pkg.cli import main
+
+            def test_help():
+                with mock.patch("sys.stdout"):
+                    main()
+        "#,
+            vec!["pkg.cli"],
+        );
+    }
+
+    #[test]
+    fn test_dotted_import_read_inside_window() {
+        check_test_module(
+            r#"
+            from unittest import mock
+            import pkg.cli
+
+            def test_help():
+                with mock.patch("sys.stdout"):
+                    pkg.cli.main()
+        "#,
+            vec!["pkg.cli"],
+        );
+    }
+
+    /// A patch decorating a class covers its methods, not the class body, which runs at import.
+    #[test]
+    fn test_class_decorator_covers_methods_only() {
+        check_test_module(
+            r#"
+            from unittest import mock
+            import other
+            from pkg import cli
+
+            @mock.patch("sys.stdout")  # E: unknown-decorator-call
+            class HelpTest:
+                VALUE = other.X
+
+                def test_help(self, stdout):
+                    cli.main()
+        "#,
+            vec!["pkg", "pkg.cli"],
+        );
+    }
+
+    /// The patcher and the patched object are matched through their imports, so renames count.
+    #[test]
+    fn test_renamed_patcher_or_target_opens_a_window() {
+        for window in [
+            "mock_patch(\"sys.stdout\")",
+            "mock_patch.object(system, \"argv\", [])",
+            "mock.patch.object(system, \"stdout\")",
+            "mock.patch.dict(environ, {})",
+            "capture(io.StringIO())",
+            "contextlib2.redirect_stderr(io.StringIO())",
+        ] {
+            let code = format!(
+                r#"
+            from contextlib import redirect_stdout as capture
+            import contextlib2
+            import io
+            from os import environ
+            import sys as system
+            from unittest import mock
+            from unittest.mock import patch as mock_patch
+            from pkg import cli
+
+            def test_help():
+                with {window}:
+                    cli.main()
+        "#
+            );
+            check_test_module(&code, vec!["pkg", "pkg.cli"]);
+        }
+    }
+
+    /// An application function that shares a patcher's name opens no window.
+    #[test]
+    fn test_application_function_named_like_a_patcher_is_not_a_window() {
+        for (binding, window) in [
+            (
+                "def redirect_stdout(stream):\n                pass",
+                "redirect_stdout(None)",
+            ),
+            ("from other import patch", "patch(\"sys.stdout\")"),
+            ("import other as mock", "mock.patch.object(sys, \"stdout\")"),
+        ] {
+            let code = format!(
+                r#"
+            import sys
+            from pkg import cli
+            {binding}
+
+            def test_help():
+                with {window}:
+                    cli.main()
+        "#
+            );
+            check_test_module(&code, vec![]);
+        }
+    }
+
+    /// Only process-wide state counts: patching an ordinary attribute does not.
+    #[test]
+    fn test_import_read_inside_attribute_patch_is_not_implicit() {
+        check_test_module(
+            r#"
+            from unittest import mock
+            from pkg import cli
+
+            def test_help():
+                with mock.patch("pkg.cli.helper"):
+                    cli.main()
+        "#,
+            vec![],
+        );
+    }
+
+    #[test]
+    fn test_import_read_outside_window_is_not_implicit() {
+        check_test_module(
+            r#"
+            from unittest import mock
+            from pkg import cli
+
+            def test_help():
+                cli.main()
+                with mock.patch("sys.stdout"):
+                    print("hi")
+        "#,
+            vec![],
+        );
+    }
 }
