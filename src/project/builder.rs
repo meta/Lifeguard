@@ -20,6 +20,7 @@ use crate::effects::EffectKind;
 use crate::effects::EffectTable;
 use crate::exports::Exports;
 use crate::hasher::AHashMap;
+use crate::hasher::AHashSet;
 use crate::hasher::HashMapExt;
 use crate::project::info::ProjectInfo;
 use crate::project::mutations::compute_mutated_params;
@@ -155,24 +156,39 @@ fn collect_re_exports(
     effect_table: &EffectTable,
     functions: &AHashMap<ModuleName, ModuleName>,
     classes: &ClassTable,
-) -> AHashMap<ModuleName, ModuleName> {
+) -> (AHashMap<ModuleName, ModuleName>, AHashSet<ModuleName>) {
     // Re-export names are interned via as_module_name(), which is the expensive
     // part on large projects; do it in parallel, then build the map.
-    let entries: Vec<(ModuleName, ModuleName)> = exports
+    let entries: Vec<(ModuleName, ModuleName, bool)> = exports
         .par_re_exports()
         .map(|(module, attr, (imported, _))| {
             let name = module.append_str(attr.as_str());
-            let target = exports
+            let source = exports
                 .resolve_transitive(imported)
-                .map(|source| source.as_module_name())
-                .filter(|source| functions.contains_key(source) || classes.contains(source))
-                .unwrap_or(name);
-            (name, target)
+                .map(|source| source.as_module_name());
+            match source.filter(|source| functions.contains_key(source) || classes.contains(source))
+            {
+                Some(target) => (name, target, false),
+                // Unseen when these sources do not export the name at all.
+                None => (
+                    name,
+                    name,
+                    !source.is_some_and(|source| exports.is_known_symbol(&source)),
+                ),
+            }
         })
         .collect();
-    let mut re_exports: AHashMap<ModuleName, ModuleName> = entries.into_iter().collect();
+    let unseen = entries
+        .iter()
+        .filter(|(_, _, unseen)| *unseen)
+        .map(|(name, _, _)| *name)
+        .collect();
+    let mut re_exports: AHashMap<ModuleName, ModuleName> = entries
+        .into_iter()
+        .map(|(name, target, _)| (name, target))
+        .collect();
     remove_unsafe_re_exports(effect_table, &mut re_exports);
-    re_exports
+    (re_exports, unseen)
 }
 
 fn remove_unsafe_re_exports(
@@ -203,7 +219,7 @@ impl ProjectInfo {
         let class_bases = time("    Indexing class bases", || {
             classes.base_edges().into_iter().collect()
         });
-        let ((re_exports, nested_functions), mutated_params) = rayon::join(
+        let (((re_exports, unseen_re_exports), nested_functions), mutated_params) = rayon::join(
             || {
                 time("    Getting re-exports + nested fns", || {
                     rayon::join(
@@ -225,6 +241,7 @@ impl ProjectInfo {
             class_bases,
             functions,
             re_exports,
+            unseen_re_exports,
             methods,
             nested_functions,
             mutated_params,

@@ -240,7 +240,7 @@ impl ProjectInfo {
         mode: ExecutionMode,
         import_graph: &ImportGraph,
     ) -> SafetyMap {
-        let state = GlobalAnalysisState::new(&self.analysis_map);
+        let state = GlobalAnalysisState::new(&self.analysis_map, mode);
 
         // Determinism fix: compute all function/constructor safety verdicts up
         // front, BEFORE the module-scope error pass, so that pass only ever reads

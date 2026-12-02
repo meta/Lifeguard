@@ -44,6 +44,9 @@ pub(super) struct ProjectInfo {
     // Re-exported name -> the function or class it resolves to, or the name itself
     // when this analysis has no such definition.
     pub(super) re_exports: AHashMap<ModuleName, ModuleName>,
+    // Re-exported names whose definition these sources do not have at all, as
+    // opposed to one they have that is not a function or class.
+    pub(super) unseen_re_exports: AHashSet<ModuleName>,
     // Mapping of all methods called on imported objects
     pub(super) methods: AHashMap<ModuleName, ModuleName>,
     // Reverse mapping: parent function → nested function scopes.

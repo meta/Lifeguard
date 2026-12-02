@@ -344,18 +344,30 @@ fn is_resolved_error_verified_safe(
     if error.kind == ErrorKind::UnsafeDecoratorCall || !qualified {
         return whole_program.is_error_verified_safe(error);
     }
-    // Own-module callees verify against merged verdicts. A promoted one only
-    // does when its promotion rests on this module's newly resolved imports.
-    if matches!(
+    let unknown_call = matches!(
+        error.kind,
+        ErrorKind::UnknownFunctionCall | ErrorKind::UnknownDecoratorCall
+    );
+    let unsafe_call = matches!(
         error.kind,
         ErrorKind::UnsafeFunctionCall | ErrorKind::UnsafeMethodCall
-    ) && let Some((module, local)) =
-        whole_program.split_at_module(error.metadata.as_str().trim_end_matches("()"))
-        && module == caller
-        && (!promotion.promoted.contains(&(module, local.to_owned()))
-            || promotion.rests_on_resolved(caller, local, whole_program))
+    );
+    if (unknown_call || unsafe_call)
+        && let Some((module, local)) =
+            whole_program.split_at_module(error.metadata.as_str().trim_end_matches("()"))
     {
-        return whole_program.is_error_verified_safe(error);
+        // A call through a re-export the map could not follow is left for the reduce,
+        // even when the re-exporting module was resolved at map time.
+        let deferred_reexport = unknown_call && whole_program.is_reexport(module, local);
+        // Own-module callees verify against merged verdicts. A promoted one only
+        // does when its promotion rests on this module's newly resolved imports.
+        let own_callee = unsafe_call
+            && module == caller
+            && (!promotion.promoted.contains(&(module, local.to_owned()))
+                || promotion.rests_on_resolved(caller, local, whole_program));
+        if deferred_reexport || own_callee {
+            return whole_program.is_error_verified_safe(error);
+        }
     }
     scoped.is_some_and(|scoped| scoped.is_error_verified_safe(error))
 }

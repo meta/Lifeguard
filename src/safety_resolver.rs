@@ -172,6 +172,12 @@ impl<'a> SafetyResolver<'a> {
         self
     }
 
+    /// Whether `module`.`local` is a re-export with a recorded target.
+    pub(crate) fn is_reexport(&self, module: ModuleName, local: &str) -> bool {
+        self.reexport_targets
+            .is_some_and(|targets| targets.contains_key(&(module, local)))
+    }
+
     pub(crate) fn with_reexport_targets(mut self, targets: &'a ReExportTargets<'a>) -> Self {
         self.reexport_targets = Some(targets);
         self
@@ -245,14 +251,29 @@ impl<'a> SafetyResolver<'a> {
     }
 
     /// Whether `module`.`local` is verified safe: its own entry when it has one,
-    /// otherwise the nearest inherited definition found up the MRO.
+    /// otherwise where it is defined, or the nearest definition up that MRO.
     fn qualified_safe(&self, module: &ModuleName, local: &str) -> bool {
-        match self.own_verdict(module, local) {
-            Some(verdict) => verdict.is_safe(),
-            None => self
-                .mro_method_verdict(module, local)
-                .is_some_and(|verdict| verdict.is_safe()),
+        if let Some(verdict) = self.own_verdict(module, local) {
+            return verdict.is_safe();
         }
+        let (target_module, target_local) = self.reexport_definition(*module, local);
+        match self
+            .own_verdict(&target_module, target_local)
+            .or_else(|| self.mro_method_verdict(&target_module, target_local))
+        {
+            Some(verdict) => verdict.is_safe(),
+            None => self.reexports_non_definition((*module, local), (target_module, target_local)),
+        }
+    }
+
+    /// Whether `written` re-exports something that is not a function or class, which
+    /// whole-program treats as running no body. A chain cut short ends on a re-export.
+    fn reexports_non_definition(
+        &self,
+        written: (ModuleName, &str),
+        target: (ModuleName, &str),
+    ) -> bool {
+        target != written && !self.is_reexport(target.0, target.1)
     }
 
     /// Whether a plain function call is found and verified `Safe`.
@@ -274,14 +295,23 @@ impl<'a> SafetyResolver<'a> {
             .is_some_and(|(module, local)| self.qualified_safe(&module, local))
     }
 
-    /// Whether `module` declares `local` decorator-verified-safe: the shared
-    /// half of the two entry points below, which differ only in what they do
-    /// with a name that names no module.
-    fn decorator_safe_in(&self, module: &ModuleName, local: &str) -> bool {
-        let (module, local) = self.reexport_definition(*module, local);
+    /// Whether `module` declares `local` decorator-verified-safe, once any
+    /// re-export has been followed to where it is defined.
+    fn decorator_safe_at(&self, module: &ModuleName, local: &str) -> bool {
         self.by_module
-            .get(&module)
+            .get(module)
             .is_some_and(|fs| lookup_decorator_in_safety_map(local, fs))
+    }
+
+    /// [`Self::decorator_safe_at`] the end of `module`.`local`'s re-export chain,
+    /// passing a re-export of a non-definition as [`Self::qualified_safe`] does.
+    fn qualified_decorator_safe(&self, module: &ModuleName, local: &str) -> bool {
+        let target = self.reexport_definition(*module, local);
+        let non_definition = self.own_verdict(module, local).is_none()
+            && self.own_verdict(&target.0, target.1).is_none()
+            && self.mro_method_verdict(&target.0, target.1).is_none()
+            && self.reexports_non_definition((*module, local), target);
+        non_definition || self.decorator_safe_at(&target.0, target.1)
     }
 
     /// `is_decorator_call_verified_safe` restricted to a qualified name, for the
@@ -289,7 +319,7 @@ impl<'a> SafetyResolver<'a> {
     /// short name has no proven callee to verify.
     fn is_decorator_call_verified_safe_no_unqualified(&self, func_name: &str) -> bool {
         self.split_at_module(func_name)
-            .is_some_and(|(module, local)| self.decorator_safe_in(&module, local))
+            .is_some_and(|(module, local)| self.qualified_decorator_safe(&module, local))
     }
 
     /// Whether a parameterized-decorator call is safe: the factory AND every
@@ -300,7 +330,7 @@ impl<'a> SafetyResolver<'a> {
         // A qualified name names a callee, so its own verdict is the answer and
         // the unqualified fallback below must not rescue a `false`.
         if let Some((module, local)) = self.split_at_module(func_name) {
-            return self.decorator_safe_in(&module, local);
+            return self.qualified_decorator_safe(&module, local);
         }
         let Some(cache) = self.decorator_verdicts else {
             return self.scan_unqualified_decorator_safe(func_name);
@@ -316,9 +346,10 @@ impl<'a> SafetyResolver<'a> {
     /// Whether any module has `func_name` as a decorator-verified-safe function.
     /// O(modules); callers should memoize by name (see `decorator_verdicts`).
     fn scan_unqualified_decorator_safe(&self, func_name: &str) -> bool {
-        self.modules
-            .iter()
-            .any(|module| self.decorator_safe_in(module, func_name))
+        self.modules.iter().any(|module| {
+            let (module, local) = self.reexport_definition(*module, func_name);
+            self.decorator_safe_at(&module, local)
+        })
     }
 
     /// Whether every callee a constructor call on `class_fqn` dispatches to
@@ -636,5 +667,91 @@ mod tests {
         );
         bound.parameterized_decorator = true;
         assert!(resolver.is_error_verified_safe(&bound));
+    }
+
+    #[test]
+    fn an_unqualified_decorator_does_not_clear_on_a_reexport_of_a_non_definition() {
+        let m = ModuleName::from_str("m");
+        let functools = ModuleName::from_str("functools");
+        let by_module = AHashMap::default();
+        let modules = AHashSet::from_iter([m]);
+        let targets: ReExportTargets = AHashMap::from_iter([((m, "cache"), (functools, "cache"))]);
+        let resolver = SafetyResolver::new(&modules, &by_module).with_reexport_targets(&targets);
+
+        assert!(
+            !resolver.is_decorator_call_verified_safe("cache"),
+            "`m` importing a same-named `cache` says nothing about an unbound `@cache(...)`"
+        );
+    }
+
+    #[test]
+    fn a_local_definition_wins_over_its_reexport() {
+        let m = ModuleName::from_str("m");
+        let speedups = ModuleName::from_str("_speedups");
+        let fns = AHashMap::from_iter([(
+            "escape".to_owned(),
+            FunctionSafetyInfo::new(FunctionSafety::Unsafe),
+        )]);
+        let by_module = AHashMap::from_iter([(m, fns)]);
+        let modules = AHashSet::from_iter([m]);
+        let targets: ReExportTargets = AHashMap::from_iter([((m, "escape"), (speedups, "escape"))]);
+        let resolver = SafetyResolver::new(&modules, &by_module).with_reexport_targets(&targets);
+
+        assert!(
+            !resolver.is_call_verified_safe("m.escape"),
+            "the `except ImportError` fallback `m.escape` is unsafe and whole-program checks it"
+        );
+    }
+
+    /// No re-export target has a dotted local today, so this keeps the decorator
+    /// path from diverging from `qualified_safe` should one ever appear.
+    #[test]
+    fn a_reexport_of_an_inherited_method_is_not_a_non_definition() {
+        let facade = ModuleName::from_str("facade");
+        let lib = ModuleName::from_str("lib");
+        let lib_fns = AHashMap::from_iter([(
+            "BaseRegistry.register".to_owned(),
+            FunctionSafetyInfo::new(FunctionSafety::Unsafe),
+        )]);
+        let by_module = AHashMap::from_iter([(lib, lib_fns)]);
+        let modules = AHashSet::from_iter([facade, lib]);
+        let class_bases = AHashMap::from_iter([(
+            ModuleName::from_str("lib.SubRegistry"),
+            vec![ModuleName::from_str("lib.BaseRegistry")],
+        )]);
+        let targets: ReExportTargets =
+            AHashMap::from_iter([((facade, "deco"), (lib, "SubRegistry.register"))]);
+        let resolver = SafetyResolver::new(&modules, &by_module)
+            .with_class_bases(&class_bases)
+            .with_reexport_targets(&targets);
+
+        assert!(
+            !resolver.is_call_verified_safe("facade.deco"),
+            "the call inherits the unsafe `BaseRegistry.register`"
+        );
+        assert!(
+            !resolver.is_decorator_call_verified_safe("facade.deco"),
+            "and so must `@facade.deco(...)`: an inherited method is a definition"
+        );
+    }
+
+    #[test]
+    fn a_reexport_chain_that_never_ends_does_not_clear() {
+        let a = ModuleName::from_str("a");
+        let b = ModuleName::from_str("b");
+        let c = ModuleName::from_str("c");
+        let by_module = AHashMap::default();
+        let modules = AHashSet::from_iter([a, b, c]);
+        let targets: ReExportTargets = AHashMap::from_iter([
+            ((a, "f"), (b, "f")),
+            ((b, "f"), (c, "f")),
+            ((c, "f"), (a, "f")),
+        ]);
+        let resolver = SafetyResolver::new(&modules, &by_module).with_reexport_targets(&targets);
+
+        assert!(
+            !resolver.is_call_verified_safe("a.f"),
+            "a cycle reaches no definition, so it cannot prove there is no body"
+        );
     }
 }

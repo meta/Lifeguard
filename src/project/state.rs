@@ -20,19 +20,22 @@ use crate::module_safety::PropertyCandidate;
 use crate::module_safety::SafetyResult;
 use crate::module_safety::SubclassCandidate;
 use crate::project::types::AnalysisMap;
+use crate::project::types::ExecutionMode;
 use crate::project::types::SafetyMap;
 
 // Concurrent records shared by evaluation, scheduling, and eager diagnostics.
 pub(super) struct GlobalAnalysisState {
     safety_map: SafetyMap,
     pub(super) function_safety: DashMap<ModuleName, FunctionSafetyInfo>,
+    pub(super) mode: ExecutionMode,
 }
 
 impl GlobalAnalysisState {
-    pub(super) fn new(analysis_map: &AnalysisMap) -> Self {
+    pub(super) fn new(analysis_map: &AnalysisMap, mode: ExecutionMode) -> Self {
         let state = Self {
             safety_map: SafetyMap::new(),
             function_safety: DashMap::new(),
+            mode,
         };
         state.init_safety_map(analysis_map);
         state

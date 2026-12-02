@@ -62,7 +62,10 @@ re-analysis of everything:
 The map phase cannot see other libraries, so a call it could not resolve is recorded as a
 candidate rather than a verdict; the reduce phase resolves those against the merged program
 (`ErrorKind::could_be_caused_by_missing_import` marks the kinds that can be false positives
-without dependencies). Because the two paths can drift, `compare-paths`
+without dependencies). Two calls that whole-program would treat as running no body are
+deferred the same way: a `super()` call no visible ancestor answers, recorded once per base
+outside the library, and a call through a re-export whose source the library does not
+define. Because the two paths can drift, `compare-paths`
 (`commands/compare_paths.rs`) runs both against one source DB in a single process and fails
 when they disagree on more modules than `--max-divergent-modules` allows.
 

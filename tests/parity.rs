@@ -31,6 +31,7 @@ mod tests {
     use lifeguard::test_lib::path_differences;
     use lifeguard::test_lib::run_incremental_analysis_on_groups;
     use lifeguard::test_lib::run_lifeguard_analysis;
+    use lifeguard::test_lib::run_whole_program_path;
     use lifeguard::test_lib::verbose_test_options;
     use starlark_map::small_set::SmallSet;
 
@@ -1121,6 +1122,261 @@ class Child(Base):
 "#;
         let modules = vec![("base", base), ("user", user)];
         assert_paths_agree_sharded(&modules);
+    }
+
+    #[test]
+    fn decorator_reexported_from_another_library_through_an_own_module_agrees() {
+        // `sm.compat.pandas` re-exports `Appender` from another library; at 2 shards
+        // it shares a library with `sm.consumer`, and `pandas.util._decorators` does not.
+        let compat = r#"
+            from pandas.util._decorators import Appender
+        "#;
+        let decorators = r#"
+            from textwrap import dedent
+
+            class Appender:
+                addendum: str | None
+
+                def __init__(self, addendum: str | None, join: str = "", indents: int = 0) -> None:
+                    if indents > 0:
+                        self.addendum = indent(addendum, indents=indents)
+                    else:
+                        self.addendum = addendum
+                    self.join = join
+
+                def __call__(self, func):
+                    func.__doc__ = func.__doc__ if func.__doc__ else ""
+                    self.addendum = self.addendum if self.addendum else ""
+                    docitems = [func.__doc__, self.addendum]
+                    func.__doc__ = dedent(self.join.join(docitems))
+                    return func
+
+            def indent(text: str | None, indents: int = 1) -> str:
+                if not text or not isinstance(text, str):
+                    return ""
+                jointext = "".join(["\n"] + ["    "] * indents)
+                return jointext.join(text.split("\n"))
+        "#;
+        let consumer = r#"
+            from sm.compat.pandas import Appender
+
+            class Independence:
+                @Appender("doc")
+                def update(self, params):
+                    return None
+        "#;
+        let modules = vec![
+            ("sm.compat.pandas", compat),
+            ("pandas.util._decorators", decorators),
+            ("sm.consumer", consumer),
+        ];
+        // Verdicts only: the incremental error names the alias the call wrote,
+        // and keeps the `Unknown` kind the map gave it.
+        let whole_program = sorted_names(&run_lifeguard_analysis(&modules).summary.passing_modules);
+        assert_eq!(
+            whole_program,
+            vec!["pandas.util._decorators", "sm.compat.pandas"]
+        );
+        for count in [1, 2, 3] {
+            let run = run_serialized(&modules, Shards::new(count), &verbose_test_options());
+            assert_eq!(
+                sorted_names(&run.analysis().summary.passing_modules),
+                whole_program,
+                "{count} shard(s): the re-exported decorator must be checked where it is defined",
+            );
+        }
+    }
+
+    #[test]
+    fn call_through_a_reexport_of_a_non_definition_agrees() {
+        // `b` is a lambda, not a function or class, so whole-program runs no body for it.
+        let compat = r#"
+            from util import b
+        "#;
+        let util = r#"
+            b = lambda s: s.encode("latin-1")
+        "#;
+        let consumer = r#"
+            from compat import b
+
+            KEY = b("key")
+        "#;
+        assert_paths_agree_sharded(&[("compat", compat), ("util", util), ("consumer", consumer)]);
+    }
+
+    #[test]
+    fn call_through_an_own_reexport_of_a_missing_module_agrees() {
+        // `_ext` is in no library, as a compiled extension would be.
+        let numeric = r#"
+            from _ext import dtype
+        "#;
+        let consumer = r#"
+            from numeric import dtype
+
+            FLOAT = dtype("float")
+        "#;
+        assert_paths_agree_sharded(&[("numeric", numeric), ("consumer", consumer)]);
+    }
+
+    #[test]
+    fn call_in_a_constructor_through_a_reexport_of_a_missing_module_agrees() {
+        // `pyarrow.lib` is a compiled extension, so no library has `string`.
+        let pa = r#"
+            from pyarrow_lib import string
+        "#;
+        let app = r#"
+            import pa
+
+            class JSONType:
+                def __init__(self):
+                    pa.string()
+
+            TYPE = JSONType()
+        "#;
+        // Split, `app`'s map cannot see `pa` at all, and promotion keeps the
+        // constructor unsafe on master too: conservative, not a false-safe.
+        assert_paths_agree(&[("pa", pa), ("app", app)], &[1]);
+    }
+
+    #[test]
+    fn call_into_a_fallback_for_a_missing_module_agrees() {
+        let markup = r#"
+            import os
+
+            try:
+                from _speedups import escape
+            except ImportError:
+                def escape(s):
+                    os.environ["LAST"] = s
+                    return s
+        "#;
+        let consumer = r#"
+            from markup import escape
+
+            SAFE = escape("<b>")
+        "#;
+        let modules = vec![("markup", markup), ("consumer", consumer)];
+        let whole_program = sorted_names(&run_lifeguard_analysis(&modules).summary.passing_modules);
+        assert_eq!(whole_program, vec!["markup"]);
+        assert_paths_agree(&modules, &[1]);
+        // Verdicts only across a boundary, where the reduce reports `Unknown*`.
+        let run = run_serialized(&modules, Shards::new(2), &verbose_test_options());
+        assert_eq!(
+            sorted_names(&run.analysis().summary.passing_modules),
+            whole_program
+        );
+    }
+
+    #[test]
+    fn call_through_a_star_reexport_of_a_missing_module_agrees() {
+        // `_umath` is in no library; `numeric` picks `dtype` up through a star import.
+        let multiarray = r#"
+            from _umath import dtype
+        "#;
+        let numeric = r#"
+            from multiarray import *
+        "#;
+        let iotools = r#"
+            import numeric as nx
+
+            FLOAT = nx.dtype("float")
+        "#;
+        // One library, as in numpy: across a boundary the star import cannot be
+        // expanded at all, which is a separate gap.
+        assert_paths_agree(
+            &[
+                ("multiarray", multiarray),
+                ("numeric", numeric),
+                ("iotools", iotools),
+            ],
+            &[1],
+        );
+    }
+
+    /// `app`'s verdict on the whole-program path and on every split of the three
+    /// modules into libraries, read back from serialized caches.
+    fn assert_app_verdict_in_every_partition(modules: [(&str, &str); 3], app_passes: bool) {
+        let options = verbose_test_options();
+        let app = ModuleName::from_str("app");
+        let passes = |run: &PathRun| run.analysis().summary.passing_modules.contains(&app);
+        assert_eq!(
+            passes(&run_whole_program_path(&modules, &options)),
+            app_passes,
+            "whole-program"
+        );
+        let [a, b, c] = modules;
+        for groups in [
+            vec![vec![a, b, c]],
+            vec![vec![a, b], vec![c]],
+            vec![vec![a, c], vec![b]],
+            vec![vec![a], vec![b, c]],
+            vec![vec![a], vec![b], vec![c]],
+        ] {
+            let run =
+                run_incremental_analysis_on_groups(&groups, CacheDelivery::Serialized, &options);
+            let libraries: Vec<Vec<&str>> = groups
+                .iter()
+                .map(|group| group.iter().map(|(name, _)| *name).collect())
+                .collect();
+            assert_eq!(passes(&run), app_passes, "libraries {libraries:?}");
+        }
+    }
+
+    const FROZEN_FACADE: &str = r#"
+        from deco_impl import frozen
+    "#;
+
+    const FROZEN_APP: &str = r#"
+        from deco import frozen
+
+        @frozen
+        class C:
+            pass
+    "#;
+
+    fn assert_frozen_verdict(deco_impl: &str, app_passes: bool) {
+        assert_app_verdict_in_every_partition(
+            [
+                ("deco_impl", deco_impl),
+                ("deco", FROZEN_FACADE),
+                ("app", FROZEN_APP),
+            ],
+            app_passes,
+        );
+    }
+
+    #[test]
+    fn defined_registering_decorator_fails_in_every_partition() {
+        let deco_impl = r#"
+            REGISTRY = []
+
+            def frozen(cls):
+                REGISTRY.append(cls)
+                return cls
+        "#;
+        assert_frozen_verdict(deco_impl, false);
+    }
+
+    #[test]
+    fn import_renamed_registering_decorator_fails_in_every_partition() {
+        let deco_impl = r#"
+            REGISTRY = []
+
+            def decorate(cls):
+                REGISTRY.append(cls)
+                return cls
+        "#;
+        let facade = r#"
+            from deco_impl import decorate as frozen
+        "#;
+        assert_app_verdict_in_every_partition(
+            [
+                ("deco_impl", deco_impl),
+                ("deco", facade),
+                ("app", FROZEN_APP),
+            ],
+            false,
+        );
     }
 
     fn entry_as_main_options() -> Options {

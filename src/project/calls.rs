@@ -23,6 +23,7 @@ use crate::module_safety::FunctionSafety;
 use crate::project::dispatch::iter_callees;
 use crate::project::info::ProjectInfo;
 use crate::project::state::GlobalAnalysisState;
+use crate::project::types::ExecutionMode;
 
 #[derive(Debug)]
 pub(super) struct Call<'a> {
@@ -90,8 +91,19 @@ impl ProjectInfo {
         }
     }
 
-    fn can_resolve_call(&self, call: &Call, state: &GlobalAnalysisState) -> bool {
-        self.contains_callable(&call.func) || state.function_safety.contains_key(&call.func)
+    /// With `defer_unseen`, the incremental map treats a call through an unseen
+    /// re-export as unresolved.
+    fn can_resolve_call(
+        &self,
+        call: &Call,
+        state: &GlobalAnalysisState,
+        defer_unseen: bool,
+    ) -> bool {
+        let unseen_reexport = defer_unseen
+            && state.mode == ExecutionMode::Incremental
+            && self.unseen_re_exports.contains(&call.func);
+        (self.contains_callable(&call.func) && !unseen_reexport)
+            || state.function_safety.contains_key(&call.func)
     }
 
     /// Mark `func` unsafe because one of its callees failed its safety check.
@@ -124,7 +136,7 @@ impl ProjectInfo {
             if !state.is_unsafe(func) {
                 state.mark_unsafe_missing_dep(func, &callee.func);
             }
-        } else if self.can_resolve_call(callee, state) {
+        } else if self.can_resolve_call(callee, state, false) {
             state.mark_unsafe(func);
         } else if !state.is_unsafe(func) {
             state.mark_unsafe_missing_dep(func, &callee.func);
@@ -204,7 +216,10 @@ impl ProjectInfo {
         publish_safety_error: bool,
         name_callee: bool,
     ) -> Result<bool> {
-        if !self.can_resolve_call(call, state) {
+        // The reduce re-verifies only errors published at module scope; a call
+        // deferred anywhere else would never be resolved.
+        let defer_unseen = publish_safety_error && call.is_module_scope;
+        if !self.can_resolve_call(call, state, defer_unseen) {
             if publish_safety_error {
                 let err = self.check_unknown_call(call)?;
                 state.add_error_to_module(call.caller_module, err);
