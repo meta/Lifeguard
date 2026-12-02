@@ -192,6 +192,9 @@ pub struct Exports {
     star_imports: AHashMap<ModuleName, Vec<StarImport>>,
     /// Names a source package's `__init__` binds by definition, not import, fully qualified.
     package_definitions: Vec<ModuleName>,
+    /// Module-scope names bound once to another binding, nested by module: what
+    /// `frozen = define` or `frozen = partial(define, frozen=True)` makes `frozen` name.
+    assigned_aliases: AHashMap<ModuleName, AHashMap<Name, Attribute>>,
 }
 
 impl Exports {
@@ -203,6 +206,7 @@ impl Exports {
             return_types: AHashMap::new(),
             star_imports: AHashMap::new(),
             package_definitions: Vec::new(),
+            assigned_aliases: AHashMap::new(),
         }
     }
 
@@ -222,6 +226,7 @@ impl Exports {
             return_types: AHashMap::with_capacity(return_types),
             star_imports: AHashMap::with_capacity(star_imports),
             package_definitions: Vec::new(),
+            assigned_aliases: AHashMap::new(),
         }
     }
 
@@ -245,6 +250,33 @@ impl Exports {
     /// Returns `None` if a cycle is detected.
     pub fn resolve_transitive(&self, name: &Attribute) -> Option<Attribute> {
         resolve_chain(name, |attr| self.resolve_imported_name(attr))
+    }
+
+    /// Follow re-exports and assigned aliases to the binding they end at. Returns
+    /// `None` if a cycle is detected.
+    pub fn resolve_binding(&self, name: &Attribute) -> Option<Attribute> {
+        resolve_chain(name, |attr| {
+            self.resolve_imported_name(attr)
+                .or_else(|| self.get_assigned_alias(attr).cloned())
+        })
+    }
+
+    /// What `name` was assigned from, when it is an assigned alias.
+    pub fn get_assigned_alias(&self, name: &Attribute) -> Option<&Attribute> {
+        self.assigned_aliases.get(&name.module)?.get(&name.attr)
+    }
+
+    /// Parallel iterator over every assigned alias and what it names.
+    pub fn par_assigned_aliases(
+        &self,
+    ) -> impl ParallelIterator<Item = (ModuleName, &Name, &Attribute)> {
+        self.assigned_aliases
+            .par_iter()
+            .flat_map_iter(|(module, names)| {
+                names
+                    .iter()
+                    .map(move |(attr, source)| (*module, attr, source))
+            })
     }
 
     /// Check if a symbol is a class, following re-export chains transitively if needed.
@@ -398,6 +430,7 @@ impl Exports {
         self.return_types.extend(other.return_types);
         self.star_imports.extend(other.star_imports);
         self.package_definitions.extend(other.package_definitions);
+        extend_nested(&mut self.assigned_aliases, other.assigned_aliases);
     }
 
     /// Merge a collection of per-module Exports into a single Exports.
@@ -446,6 +479,10 @@ impl Exports {
             });
         });
         self.re_exports.retain(|_, names| !names.is_empty());
+        self.assigned_aliases.retain(|_, names| {
+            names.retain(|_, source| !import_graph.contains(&source.as_module_name()));
+            !names.is_empty()
+        });
     }
 
     /// Index the members every `relevant` module already binds without a star.
@@ -579,6 +616,14 @@ impl Exports {
     }
 }
 
+/// `name`'s definition, when the module binds it at exactly one site.
+fn bound_once<'d>(definitions: &'d Definitions, name: &Name) -> Option<&'d Definition> {
+    definitions
+        .definitions
+        .get(name)
+        .filter(|def| !def.needs_anywhere)
+}
+
 struct ExportsBuilder<'a> {
     module_name: ModuleName,
     inner: Exports,
@@ -629,6 +674,7 @@ impl<'a> ExportsBuilder<'a> {
             }
             self.process_definition(name, def);
         }
+        self.collect_assigned_aliases(&parsed_module.ast.body, &definitions);
 
         if !definitions.dunder_all.is_empty() {
             let all_names = Self::convert_dunder_all(&definitions.dunder_all);
@@ -732,6 +778,77 @@ impl<'a> ExportsBuilder<'a> {
         if !is_module {
             self.inner
                 .insert_re_export_entry(exported.module, exported.attr, imported, range);
+        }
+    }
+
+    /// Module-scope `name = source` and `name = partial(source, kw=<literal>, ...)`,
+    /// where both names are bound only once in the module.
+    fn collect_assigned_aliases(&mut self, body: &[Stmt], definitions: &Definitions) {
+        for stmt in body {
+            let Stmt::Assign(assign) = stmt else {
+                continue;
+            };
+            let [Expr::Name(target)] = assign.targets.as_slice() else {
+                continue;
+            };
+            if bound_once(definitions, &target.id).is_none() {
+                continue;
+            }
+            let Some(source) = self.alias_source(&assign.value, definitions) else {
+                continue;
+            };
+            let is_module = self
+                .import_graph
+                .is_some_and(|ig| ig.contains(&source.as_module_name()));
+            if !is_module {
+                self.inner
+                    .assigned_aliases
+                    .entry(self.module_name)
+                    .or_default()
+                    .insert(target.id.clone(), source);
+            }
+        }
+    }
+
+    /// What binding `value` names. A `partial` binding positional arguments or a
+    /// computed keyword is not an alias: its callee sees different parameters.
+    fn alias_source(&self, value: &Expr, definitions: &Definitions) -> Option<Attribute> {
+        match value {
+            Expr::Name(name) => match &bound_once(definitions, &name.id)?.style {
+                DefinitionStyle::Unannotated(_) | DefinitionStyle::Annotated(..) => {
+                    Some(Attribute::new(self.module_name, &name.id))
+                }
+                DefinitionStyle::Import(module) | DefinitionStyle::ImportAsEq(module) => {
+                    Some(Attribute::new(*module, &name.id))
+                }
+                DefinitionStyle::ImportAs(module, original_name) => Some(
+                    Attribute::from_module_name(&alias_target(module, original_name)),
+                ),
+                _ => None,
+            },
+            Expr::Attribute(attr) => {
+                let base = attr.value.as_name_expr()?;
+                let DefinitionStyle::ImportModule(_) = definitions.definitions.get(&base.id)?.style
+                else {
+                    return None;
+                };
+                Some(Attribute::from_module_name(&value.full_name()?))
+            }
+            Expr::Call(call) => {
+                let [wrapped] = &*call.arguments.args else {
+                    return None;
+                };
+                let literal_keywords = call
+                    .arguments
+                    .keywords
+                    .iter()
+                    .all(|keyword| keyword.arg.is_some() && keyword.value.is_literal_expr());
+                let partial = self.alias_source(&call.func, definitions)?;
+                (literal_keywords && partial.as_module_name().as_str() == "functools.partial")
+                    .then(|| self.alias_source(wrapped, definitions))
+                    .flatten()
+            }
+            _ => None,
         }
     }
 
@@ -1479,6 +1596,72 @@ x = 1
         assert_eq!(
             exports.resolve_imported_name(&attr("b", "A")),
             Some(attr("a", "A"))
+        );
+    }
+
+    fn assigned_alias(code: &str, name: &str) -> Option<super::Attribute> {
+        let module_name = ModuleName::from_str("m");
+        let parsed = parse_source(code, module_name, false);
+        let import_graph = ImportGraph::new();
+        let sys_info = SysInfo::lg_default();
+        let exports = ExportsBuilder::new(module_name, &import_graph, &sys_info).build(&parsed);
+        exports.get_assigned_alias(&attr("m", name)).cloned()
+    }
+
+    #[test]
+    fn test_assigned_alias_of_a_local_or_imported_name() {
+        let code = "from impl import decorate as d\nimport ext\ndef f(cls): ...\na = f\nb = d\nc = ext.g\n";
+        assert_eq!(assigned_alias(code, "a"), Some(attr("m", "f")));
+        assert_eq!(assigned_alias(code, "b"), Some(attr("impl", "decorate")));
+        assert_eq!(assigned_alias(code, "c"), Some(attr("ext", "g")));
+    }
+
+    #[test]
+    fn test_assigned_alias_of_a_keyword_partial() {
+        let from_import = "from functools import partial\ndef define(cls, frozen=False): ...\nfrozen = partial(define, frozen=True)\n";
+        assert_eq!(
+            assigned_alias(from_import, "frozen"),
+            Some(attr("m", "define"))
+        );
+        let module_import = "import functools\ndef define(cls, x=None): ...\nfrozen = functools.partial(define, x=None)\n";
+        assert_eq!(
+            assigned_alias(module_import, "frozen"),
+            Some(attr("m", "define"))
+        );
+    }
+
+    #[test]
+    fn test_partial_with_bound_arguments_is_no_alias() {
+        let prefix =
+            "from functools import partial\nREGISTRY = []\ndef define(registry, cls=None): ...\n";
+        for binding in [
+            "frozen = partial(define, REGISTRY)",
+            "frozen = partial(define, registry=REGISTRY)",
+            "frozen = partial(define, **{})",
+        ] {
+            let code = format!("{prefix}{binding}\n");
+            assert_eq!(
+                assigned_alias(&code, "frozen"),
+                None,
+                "`{binding}` binds arguments"
+            );
+        }
+        let not_functools =
+            "def partial(f, **kw): ...\ndef define(cls): ...\nfrozen = partial(define)\n";
+        assert_eq!(assigned_alias(not_functools, "frozen"), None);
+    }
+
+    #[test]
+    fn test_rebound_names_are_no_alias() {
+        let rebound_alias = "def f(): ...\ndef g(): ...\na = f\na = g\n";
+        assert_eq!(assigned_alias(rebound_alias, "a"), None);
+        let rebound_source = "def f(): ...\nif X:\n    def f(): ...\na = f\n";
+        assert_eq!(assigned_alias(rebound_source, "a"), None);
+        let nested = "def f(): ...\nif X:\n    a = f\n";
+        assert_eq!(
+            assigned_alias(nested, "a"),
+            None,
+            "only the module body's own statements"
         );
     }
 }

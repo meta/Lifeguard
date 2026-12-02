@@ -762,6 +762,32 @@ int.__delattr__(c, "x")  # E: prohibited-call
         let code = r#"
 def f(x): pass
 g = f
+g(10)
+"#;
+        check(code);
+    }
+
+    #[test]
+    fn test_aliased_unsafe_function_call() {
+        let a = r#"
+def f(x, y):
+    getattr(x, y)
+g = f
+"#;
+        let b = r#"
+from a import g
+g(x, y)  # E: unsafe-function-call
+"#;
+        check_all(vec![("a", a), ("b", b)]);
+    }
+
+    #[test]
+    fn test_rebound_alias_call() {
+        let code = r#"
+def f(x): pass
+def h(x): pass
+g = f
+g = h
 g(10)  # E: unknown-function-call
 "#;
         check(code);

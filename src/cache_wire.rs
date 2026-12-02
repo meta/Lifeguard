@@ -66,6 +66,7 @@ const WRITE_BUFFER_CAPACITY: usize = 1 << 20;
 struct WireHeader {
     names: Vec<ModuleName>,
     exports: Vec<WireReExport>,
+    assigned_aliases: Vec<WireReExport>,
     return_types: Vec<(NameId, NameId)>,
     class_bases: Vec<(NameId, Vec<NameId>)>,
     class_metaclasses: Vec<(NameId, NameId)>,
@@ -192,7 +193,8 @@ impl NameTable {
         for module in &cache.modules {
             collect_module_names(module, &mut unique);
         }
-        for re_export in &cache.exports.re_exports {
+        let exports = &cache.exports;
+        for re_export in exports.re_exports.iter().chain(&exports.assigned_aliases) {
             unique.insert(re_export.exported_module);
             unique.insert(re_export.imported_module);
         }
@@ -323,13 +325,8 @@ pub(crate) fn write(cache: &LibraryCache, path: &Path) -> Result<()> {
         .collect::<Result<_>>()?;
     module_blobs.par_sort_unstable();
 
-    let mut exports: Vec<WireReExport> = cache
-        .exports
-        .re_exports
-        .iter()
-        .map(|re_export| WireReExport::encode(re_export, &table.ids))
-        .collect();
-    exports.sort_unstable_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+    let exports = WireReExport::encode_all(&cache.exports.re_exports, &table.ids);
+    let assigned_aliases = WireReExport::encode_all(&cache.exports.assigned_aliases, &table.ids);
 
     let mut return_types: Vec<(NameId, NameId)> = cache
         .exports
@@ -402,6 +399,7 @@ pub(crate) fn write(cache: &LibraryCache, path: &Path) -> Result<()> {
     let header = WireHeader {
         names: table.names,
         exports,
+        assigned_aliases,
         return_types,
         class_bases,
         class_metaclasses,
@@ -466,11 +464,8 @@ pub(crate) fn read(path: &Path) -> Result<LibraryCache> {
         })
         .collect::<Result<Vec<_>>>()?;
     let exports = CachedExports {
-        re_exports: header
-            .exports
-            .into_iter()
-            .map(|re_export| re_export.decode(&header.names))
-            .collect::<Result<_>>()?,
+        re_exports: WireReExport::decode_all(header.exports, &header.names)?,
+        assigned_aliases: WireReExport::decode_all(header.assigned_aliases, &header.names)?,
         return_types: header
             .return_types
             .into_iter()
@@ -884,6 +879,21 @@ impl WireReExport {
         }
     }
 
+    fn encode_all(re_exports: &[CachedReExport], ids: &AHashMap<ModuleName, NameId>) -> Vec<Self> {
+        let mut wire: Vec<Self> = re_exports
+            .iter()
+            .map(|re_export| Self::encode(re_export, ids))
+            .collect();
+        wire.sort_unstable_by(|a, b| a.sort_key().cmp(&b.sort_key()));
+        wire
+    }
+
+    fn decode_all(wire: Vec<Self>, names: &[ModuleName]) -> Result<Vec<CachedReExport>> {
+        wire.into_iter()
+            .map(|re_export| re_export.decode(names))
+            .collect()
+    }
+
     fn decode(self, names: &[ModuleName]) -> Result<CachedReExport> {
         Ok(CachedReExport {
             exported_module: decode_name(names, self.exported_module)?,
@@ -1077,6 +1087,13 @@ mod tests {
                         re_export("pkg.alpha", "alpha_attr"),
                     ],
                 ),
+                assigned_aliases: arrange(
+                    reversed,
+                    vec![
+                        re_export("pkg.zeta", "zeta_alias"),
+                        re_export("pkg.alpha", "alpha_alias"),
+                    ],
+                ),
             },
             class_bases: arrange(
                 reversed,
@@ -1238,10 +1255,7 @@ mod tests {
             };
             LibraryCache {
                 modules: arrange(reversed, vec![module("dep.zeta"), module("dep.alpha")]),
-                exports: CachedExports {
-                    return_types: Vec::new(),
-                    re_exports: Vec::new(),
-                },
+                exports: CachedExports::default(),
                 ..Default::default()
             }
         };

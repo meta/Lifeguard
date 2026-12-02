@@ -157,17 +157,18 @@ fn collect_re_exports(
     functions: &AHashMap<ModuleName, ModuleName>,
     classes: &ClassTable,
 ) -> (AHashMap<ModuleName, ModuleName>, AHashSet<ModuleName>) {
+    let is_definition =
+        |source: &ModuleName| functions.contains_key(source) || classes.contains(source);
     // Re-export names are interned via as_module_name(), which is the expensive
     // part on large projects; do it in parallel, then build the map.
-    let entries: Vec<(ModuleName, ModuleName, bool)> = exports
+    let re_exports = exports
         .par_re_exports()
         .map(|(module, attr, (imported, _))| {
             let name = module.append_str(attr.as_str());
             let source = exports
-                .resolve_transitive(imported)
+                .resolve_binding(imported)
                 .map(|source| source.as_module_name());
-            match source.filter(|source| functions.contains_key(source) || classes.contains(source))
-            {
+            match source.filter(is_definition) {
                 Some(target) => (name, target, false),
                 // Unseen when these sources do not export the name at all.
                 None => (
@@ -176,8 +177,23 @@ fn collect_re_exports(
                     !source.is_some_and(|source| exports.is_known_symbol(&source)),
                 ),
             }
-        })
-        .collect();
+        });
+    // An alias of a known non-definition stays unresolved, as it was before it
+    // had an entry here.
+    let aliases = exports
+        .par_assigned_aliases()
+        .filter_map(|(module, attr, assigned)| {
+            let name = module.append_str(attr.as_str());
+            let source = exports
+                .resolve_binding(assigned)
+                .map(|source| source.as_module_name());
+            match source.filter(is_definition) {
+                Some(target) => Some((name, target, false)),
+                None if source.is_some_and(|source| exports.is_known_symbol(&source)) => None,
+                None => Some((name, name, true)),
+            }
+        });
+    let entries: Vec<(ModuleName, ModuleName, bool)> = re_exports.chain(aliases).collect();
     let unseen = entries
         .iter()
         .filter(|(_, _, unseen)| *unseen)

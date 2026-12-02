@@ -288,6 +288,9 @@ pub struct CachedExports {
     pub re_exports: Vec<CachedReExport>,
     /// The return classes of annotated functions.
     pub return_types: Vec<CachedReturnType>,
+    /// Module-scope aliases (`frozen = partial(define, frozen=True)`), as edges
+    /// to what they were assigned from.
+    pub assigned_aliases: Vec<CachedReExport>,
 }
 /// The class a call to `function` evaluates to, from its stub-declared return
 /// annotation. Return annotations are read from stubs only, so this is empty for
@@ -331,10 +334,7 @@ impl LibraryCache {
     pub fn empty() -> Self {
         LibraryCache {
             modules: Vec::new(),
-            exports: CachedExports {
-                re_exports: Vec::new(),
-                return_types: Vec::new(),
-            },
+            exports: CachedExports::default(),
             ..Default::default()
         }
     }
@@ -546,9 +546,21 @@ impl CachedExports {
             })
             .collect();
 
+        let assigned_aliases = exports
+            .par_assigned_aliases()
+            .filter(|(module, _, _)| own_modules.contains(module))
+            .map(|(module, attr, assigned)| CachedReExport {
+                exported_module: module,
+                exported_attr: attr.clone(),
+                imported_module: assigned.module,
+                imported_attr: assigned.attr.clone(),
+            })
+            .collect();
+
         let mut result = CachedExports {
             re_exports,
             return_types,
+            assigned_aliases,
         };
         result.sort_and_dedup();
         result
@@ -559,27 +571,32 @@ impl CachedExports {
     /// Sorting by more than the dedup key keeps the smallest of any records sharing
     /// a key, so a duplicate (one library owns each) is dropped reproducibly.
     pub(crate) fn sort_and_dedup(&mut self) {
-        // Order by exported module once per module rather than once per comparison:
-        // dotted module names share long prefixes, so comparing them dominates a flat sort.
-        let mut by_module: AHashMap<ModuleName, Vec<CachedReExport>> = AHashMap::new();
-        for re in self.re_exports.drain(..) {
-            by_module.entry(re.exported_module).or_default().push(re);
-        }
-        let mut groups: Vec<(ModuleName, Vec<CachedReExport>)> = by_module.into_iter().collect();
-        groups.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        groups.par_iter_mut().for_each(|(_, group)| {
-            group.sort_unstable_by(|a, b| {
-                (&a.exported_attr, &a.imported_module, &a.imported_attr).cmp(&(
-                    &b.exported_attr,
-                    &b.imported_module,
-                    &b.imported_attr,
-                ))
-            });
-            group.dedup_by(|a, b| a.exported_attr == b.exported_attr);
-        });
-        self.re_exports = groups.into_iter().flat_map(|(_, group)| group).collect();
+        sort_and_dedup_edges(&mut self.re_exports);
+        sort_and_dedup_edges(&mut self.assigned_aliases);
         self.return_types
             .par_sort_by(|a, b| (&a.function, &a.class).cmp(&(&b.function, &b.class)));
         self.return_types.dedup_by(|a, b| a.function == b.function);
     }
+}
+
+fn sort_and_dedup_edges(edges: &mut Vec<CachedReExport>) {
+    // Order by exported module once per module rather than once per comparison:
+    // dotted module names share long prefixes, so comparing them dominates a flat sort.
+    let mut by_module: AHashMap<ModuleName, Vec<CachedReExport>> = AHashMap::new();
+    for re in edges.drain(..) {
+        by_module.entry(re.exported_module).or_default().push(re);
+    }
+    let mut groups: Vec<(ModuleName, Vec<CachedReExport>)> = by_module.into_iter().collect();
+    groups.par_sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    groups.par_iter_mut().for_each(|(_, group)| {
+        group.sort_unstable_by(|a, b| {
+            (&a.exported_attr, &a.imported_module, &a.imported_attr).cmp(&(
+                &b.exported_attr,
+                &b.imported_module,
+                &b.imported_attr,
+            ))
+        });
+        group.dedup_by(|a, b| a.exported_attr == b.exported_attr);
+    });
+    *edges = groups.into_iter().flat_map(|(_, group)| group).collect();
 }

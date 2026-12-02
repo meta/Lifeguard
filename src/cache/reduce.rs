@@ -704,6 +704,7 @@ impl LibraryCache {
         let reexport_targets: ReExportTargets<'_> = exports
             .re_exports
             .par_iter()
+            .chain(&exports.assigned_aliases)
             .map(|re| {
                 (
                     (re.exported_module, re.exported_attr.as_str()),
@@ -879,10 +880,7 @@ mod tests {
     fn reduce_workspace_rejects_inconsistent_stub_count() {
         let cache = LibraryCache {
             modules: Vec::new(),
-            exports: CachedExports {
-                re_exports: Vec::new(),
-                return_types: Vec::new(),
-            },
+            exports: CachedExports::default(),
             ..Default::default()
         };
         let graph_only_stubs = AHashSet::from_iter([ModuleName::from_str("missing_stub")]);
@@ -906,10 +904,7 @@ mod tests {
             });
             LibraryCache {
                 modules: vec![cached_module],
-                exports: CachedExports {
-                    re_exports: Vec::new(),
-                    return_types: Vec::new(),
-                },
+                exports: CachedExports::default(),
                 ..Default::default()
             }
         }
@@ -1107,10 +1102,7 @@ mod tests {
                 dependency(dep_a),
                 dependency(dep_b),
             ],
-            exports: CachedExports {
-                re_exports: Vec::new(),
-                return_types: Vec::new(),
-            },
+            exports: CachedExports::default(),
             ..Default::default()
         };
 
@@ -1172,10 +1164,7 @@ mod tests {
 
         let mut cache = LibraryCache {
             modules: vec![caller, dependency],
-            exports: CachedExports {
-                re_exports: Vec::new(),
-                return_types: Vec::new(),
-            },
+            exports: CachedExports::default(),
             ..Default::default()
         };
 
@@ -1229,10 +1218,7 @@ mod tests {
 
         let mut cache = LibraryCache {
             modules: vec![caller],
-            exports: CachedExports {
-                re_exports: Vec::new(),
-                return_types: Vec::new(),
-            },
+            exports: CachedExports::default(),
             ..Default::default()
         };
 
@@ -1276,10 +1262,7 @@ mod tests {
         };
         let mut cache = LibraryCache {
             modules: vec![caller],
-            exports: CachedExports {
-                re_exports: Vec::new(),
-                return_types: Vec::new(),
-            },
+            exports: CachedExports::default(),
             ..Default::default()
         };
 
@@ -1327,10 +1310,7 @@ mod tests {
 
         let mut cache = LibraryCache {
             modules: vec![caller, dependency],
-            exports: CachedExports {
-                re_exports: Vec::new(),
-                return_types: Vec::new(),
-            },
+            exports: CachedExports::default(),
             ..Default::default()
         };
 

@@ -34,7 +34,7 @@ use crate::module_safety::FunctionSafetyInfo;
 use crate::module_safety::SafetyResult;
 
 impl LibraryCache {
-    /// Propagate function_safety entries through re-exports.
+    /// Propagate function_safety entries through re-exports and assigned aliases.
     /// If module B re-exports `foo` from module C, and C has
     /// function_safety["foo"] = Safe, then B should also get that entry.
     #[doc(hidden)]
@@ -53,25 +53,27 @@ impl LibraryCache {
         // fewer. Edges are moved out so they can be read while `self.modules` is
         // mutated (disjoint fields), then restored at the end.
         let re_exports = std::mem::take(&mut self.exports.re_exports);
+        let assigned_aliases = std::mem::take(&mut self.exports.assigned_aliases);
+        let edges: Vec<&CachedReExport> = re_exports.iter().chain(&assigned_aliases).collect();
 
         // Maps a source `(module, attr)` to the edges that read from it.
         //
         // One entry per distinct source symbol (~4.8 edges/source).
         let mut dependents: AHashMap<(ModuleName, &str), Vec<u32>> =
-            AHashMap::with_capacity(re_exports.len() / 4);
-        for (i, re) in re_exports.iter().enumerate() {
+            AHashMap::with_capacity(edges.len() / 4);
+        for (i, re) in edges.iter().enumerate() {
             dependents
                 .entry((re.imported_module, re.imported_attr.as_str()))
                 .or_default()
                 .push(i as u32);
         }
 
-        let mut queued = vec![true; re_exports.len()];
-        let mut worklist: Vec<u32> = (0..re_exports.len() as u32).collect();
+        let mut queued = vec![true; edges.len()];
+        let mut worklist: Vec<u32> = (0..edges.len() as u32).collect();
 
         while let Some(i) = worklist.pop() {
             queued[i as usize] = false;
-            let re = &re_exports[i as usize];
+            let re = edges[i as usize];
 
             let Some(&src_idx) = module_index.get(&re.imported_module) else {
                 continue;
@@ -124,9 +126,11 @@ impl LibraryCache {
             }
         }
 
-        // `dependents` borrows `re_exports`; drop it before moving them back.
+        // `dependents` and `edges` borrow the edges; drop them before moving them back.
         drop(dependents);
+        drop(edges);
         self.exports.re_exports = re_exports;
+        self.exports.assigned_aliases = assigned_aliases;
     }
 }
 
@@ -157,6 +161,9 @@ impl LibraryCache {
             self.class_properties.extend(dep.class_properties);
             self.exports.return_types.extend(dep.exports.return_types);
             self.package_definitions.extend(dep.package_definitions);
+            self.exports
+                .assigned_aliases
+                .extend(dep.exports.assigned_aliases);
         }
 
         // `sort_and_dedup` below keeps one record per exported `(module, attr)`.

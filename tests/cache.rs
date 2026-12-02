@@ -117,10 +117,7 @@ mod tests {
     }
 
     fn empty_exports() -> CachedExports {
-        CachedExports {
-            re_exports: Vec::new(),
-            return_types: Vec::new(),
-        }
+        CachedExports::default()
     }
 
     fn cached_error(kind: ErrorKind, metadata: &str) -> SafetyError {
@@ -313,7 +310,7 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     fn test_cached_struct_sizes() {
         // Wire fields only: the reduce-side accumulators live on `ReduceWorkspace`.
-        assert_eq!(std::mem::size_of::<LibraryCache>(), 192);
+        assert_eq!(std::mem::size_of::<LibraryCache>(), 216);
         assert_eq!(
             std::mem::size_of::<lifeguard::cache::ConstructorCallees>(),
             40,
@@ -323,7 +320,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<CachedModuleSafety>(), 72);
         assert_eq!(std::mem::size_of::<MainGuardFacts>(), 32);
         assert_eq!(std::mem::size_of::<lifeguard::errors::SafetyError>(), 24);
-        assert_eq!(std::mem::size_of::<CachedExports>(), 48);
+        assert_eq!(std::mem::size_of::<CachedExports>(), 72);
         assert_eq!(std::mem::size_of::<CachedReturnType>(), 16);
         assert_eq!(std::mem::size_of::<CachedReExport>(), 48);
     }
@@ -403,6 +400,12 @@ mod tests {
                     imported_attr: "private_name".into(),
                 }],
                 return_types: Vec::new(),
+                assigned_aliases: vec![CachedReExport {
+                    exported_module: mn("implementation"),
+                    exported_attr: "private_name".into(),
+                    imported_module: mn("implementation"),
+                    imported_attr: "define".into(),
+                }],
             },
             class_bases: vec![(mn("package.Derived"), vec![mn("package.Base")])],
             constructor_callees: vec![(
@@ -421,6 +424,13 @@ mod tests {
         assert_eq!(re_export.exported_attr, "public_name");
         assert_eq!(re_export.imported_module, mn("implementation"));
         assert_eq!(re_export.imported_attr, "private_name");
+        let [alias] = loaded.exports.assigned_aliases.as_slice() else {
+            panic!("the assigned alias must round-trip");
+        };
+        assert_eq!(
+            (alias.exported_attr.as_str(), alias.imported_attr.as_str()),
+            ("private_name", "define")
+        );
         assert_eq!(
             loaded.constructor_callees,
             vec![(
@@ -481,10 +491,7 @@ mod tests {
                     .property_candidates(vec![property_candidate.clone()])
                     .build(),
             ],
-            exports: CachedExports {
-                re_exports: Vec::new(),
-                return_types: Vec::new(),
-            },
+            exports: CachedExports::default(),
             ..Default::default()
         };
 
@@ -515,10 +522,7 @@ mod tests {
     fn test_cache_read_rejects_corrupt_bytes() {
         let cache = LibraryCache {
             modules: vec![safe_cached_module("m", &["dep"], &[])],
-            exports: CachedExports {
-                re_exports: Vec::new(),
-                return_types: Vec::new(),
-            },
+            exports: CachedExports::default(),
             ..Default::default()
         };
         let path = temp_cache_path("corrupt");

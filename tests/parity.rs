@@ -23,6 +23,7 @@ mod tests {
     use lifeguard::test_lib::ParityFixture;
     use lifeguard::test_lib::PathRun;
     use lifeguard::test_lib::Shards;
+    use lifeguard::test_lib::assert_analyses_agree;
     use lifeguard::test_lib::assert_passing;
     use lifeguard::test_lib::assert_paths_agree;
     use lifeguard::test_lib::assert_paths_agree_sharded;
@@ -1346,6 +1347,71 @@ class Child(Base):
     }
 
     #[test]
+    fn assigned_alias_of_a_registering_decorator_fails_in_every_partition() {
+        let deco_impl = r#"
+            REGISTRY = []
+
+            def decorate(cls):
+                REGISTRY.append(cls)
+                return cls
+
+            frozen = decorate
+        "#;
+        assert_frozen_verdict(deco_impl, false);
+    }
+
+    #[test]
+    fn assigned_alias_of_a_raising_decorator_fails_in_every_partition() {
+        let deco_impl = r#"
+            def decorate(cls):
+                raise RuntimeError("no")
+
+            frozen = decorate
+        "#;
+        assert_frozen_verdict(deco_impl, false);
+    }
+
+    #[test]
+    fn assigned_alias_of_a_pure_decorator_passes_in_every_partition() {
+        let deco_impl = r#"
+            def decorate(cls):
+                return cls
+
+            frozen = decorate
+        "#;
+        assert_frozen_verdict(deco_impl, true);
+    }
+
+    #[test]
+    fn keyword_partial_of_a_registering_decorator_fails_in_every_partition() {
+        let deco_impl = r#"
+            from functools import partial
+
+            REGISTRY = []
+
+            def define(cls, frozen=False):
+                REGISTRY.append(cls)
+                return cls
+
+            frozen = partial(define, frozen=True)
+        "#;
+        assert_frozen_verdict(deco_impl, false);
+    }
+
+    #[test]
+    fn keyword_partial_of_a_pure_decorator_passes_in_every_partition() {
+        let deco_impl = r#"
+            import functools
+
+            def define(cls, frozen=False, on_setattr=None):
+                return cls
+
+            frozen = functools.partial(define, frozen=True, on_setattr=None)
+        "#;
+        assert_frozen_verdict(deco_impl, true);
+    }
+
+    #[test]
     fn defined_registering_decorator_fails_in_every_partition() {
         let deco_impl = r#"
             REGISTRY = []
@@ -1376,6 +1442,132 @@ class Child(Base):
                 ("app", FROZEN_APP),
             ],
             false,
+        );
+    }
+
+    const METHOD_ALIAS_FACADE: &str = r#"
+        import reg
+
+        frozen = reg.SubRegistry.register
+    "#;
+
+    fn assert_method_alias_verdict(reg: &str, app_passes: bool) {
+        assert_app_verdict_in_every_partition(
+            [
+                ("reg", reg),
+                ("deco", METHOD_ALIAS_FACADE),
+                ("app", FROZEN_APP),
+            ],
+            app_passes,
+        );
+    }
+
+    #[test]
+    fn assigned_alias_of_an_inherited_registering_method_fails_in_every_partition() {
+        let reg = r#"
+            REGISTRY = []
+
+            class BaseRegistry:
+                def register(cls):
+                    REGISTRY.append(cls)
+                    return cls
+
+            class SubRegistry(BaseRegistry):
+                pass
+        "#;
+        assert_method_alias_verdict(reg, false);
+    }
+
+    #[test]
+    fn assigned_alias_of_an_own_registering_method_fails_in_every_partition() {
+        let reg = r#"
+            REGISTRY = []
+
+            class SubRegistry:
+                def register(cls):
+                    REGISTRY.append(cls)
+                    return cls
+        "#;
+        assert_method_alias_verdict(reg, false);
+    }
+
+    #[test]
+    fn assigned_alias_imported_directly_resolves_to_its_definition() {
+        let deco_impl = r#"
+            def decorate(cls):
+                return cls
+
+            frozen = decorate
+        "#;
+        let app = r#"
+            from deco_impl import frozen
+
+            @frozen
+            class C:
+                pass
+        "#;
+        let modules = vec![("deco_impl", deco_impl), ("app", app)];
+        assert_passing(&run_lifeguard_analysis(&modules), vec!["app", "deco_impl"]);
+        assert_paths_agree_sharded(&modules);
+    }
+
+    #[test]
+    fn attrs_frozen_through_its_package_boundary_agrees() {
+        // attrs 23.2.0: `attrs.frozen` -> `attr.frozen` -> `attr._next_gen.frozen`,
+        // a `partial` of `define`, and `referencing` is a separate library.
+        let next_gen = r#"
+            from functools import partial
+
+            def define(maybe_cls=None, *, frozen=False, on_setattr=None):
+                def wrap(cls):
+                    return cls
+                if maybe_cls is None:
+                    return wrap
+                return wrap(maybe_cls)
+
+            frozen = partial(define, frozen=True, on_setattr=None)
+        "#;
+        let attr = r#"
+            from attr._next_gen import define, frozen
+        "#;
+        let attrs = r#"
+            from attr import define, frozen
+        "#;
+        let exceptions = r#"
+            import attrs
+
+            @attrs.frozen
+            class Unresolvable(Exception):
+                ref: str
+        "#;
+        let library = [
+            ("attr._next_gen", next_gen),
+            ("attr", attr),
+            ("attrs", attrs),
+        ];
+        let mut modules = library.to_vec();
+        modules.push(("referencing.exceptions", exceptions));
+        let options = verbose_test_options();
+        let whole_program = run_whole_program_path(&modules, &options);
+        let passing = &whole_program.analysis().summary.passing_modules;
+        assert!(
+            passing.contains(&ModuleName::from_str("referencing.exceptions")),
+            "a pure `partial` alias is checked through to `define`, got {passing:?}"
+        );
+        // Both deployment fields, `lazy_eligible` with its eager prerequisites and
+        // `load_imports_eagerly`, split where the packages split.
+        let split = run_incremental_analysis_on_groups(
+            &[
+                library.to_vec(),
+                vec![("referencing.exceptions", exceptions)],
+            ],
+            CacheDelivery::Serialized,
+            &options,
+        );
+        assert_analyses_agree(
+            "attrs and referencing as separate libraries",
+            &whole_program,
+            &split,
         );
     }
 
