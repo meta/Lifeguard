@@ -328,6 +328,63 @@ d(settings)  # E: imported-var-argument
     }
 
     #[test]
+    fn test_assigned_alias_direct_call_mutates_param() {
+        // Calling the alias directly with an imported argument is the same
+        // mutation as calling its target.
+        let implib = r#"
+def mutate(x):
+    x["key"] = 1
+
+alias = mutate
+"#;
+        let app = r#"
+from implib import alias
+from state import REGISTRY
+
+alias(REGISTRY)  # E: imported-var-argument
+"#;
+        check_all(vec![("implib", implib), ("app", app)]);
+    }
+
+    #[test]
+    fn test_assigned_alias_of_a_class_constructor_mutates_param() {
+        // The alias stands for the class, so the call runs `Registry.__init__`.
+        let implib = r#"
+class Registry:
+    def __init__(self, x):
+        x["key"] = 1
+
+Alias = Registry
+"#;
+        let app = r#"
+from implib import Alias
+from state import REGISTRY
+
+Alias(REGISTRY)  # E: imported-var-argument
+"#;
+        check_all(vec![("implib", implib), ("app", app)]);
+    }
+
+    #[test]
+    fn test_reexported_class_constructor_mutates_param() {
+        let implib = r#"
+class Registry:
+    def __init__(self, x):
+        x["key"] = 1
+"#;
+        let facade = r#"
+from implib import Registry
+"#;
+        let app = r#"
+from facade import Registry
+from state import REGISTRY
+
+Registry(REGISTRY)  # E: imported-var-argument
+"#;
+        check_all(vec![("implib", implib), ("facade", facade), ("app", app)]);
+    }
+
+    #[test]
     fn test_multihop_local_realias_import_mutates_param() {
         // `c` is the import alias, `d = c` re-aliases the import, and `e = d`
         // snapshots `d`'s binding, so `e` resolves to `setup.configure`.

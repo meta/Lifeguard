@@ -17,6 +17,7 @@ use crate::class::ClassTable;
 use crate::class::FieldKind;
 use crate::effects::Effect;
 use crate::effects::EffectKind;
+use crate::hasher::AHashMap;
 use crate::mro::c3_linearize;
 use crate::project::info::ProjectInfo;
 use crate::traits::ModuleNameExt;
@@ -53,23 +54,34 @@ fn method_receiver_offset(method: &ModuleName, classes: &ClassTable, bound: bool
     })
 }
 
-/// Yield each `(callee, arg_offset)` a call binds to: the function(s) whose
-/// parameters the call's explicit arguments map to, paired with the number of
-/// implicit leading parameters (the receiver) to skip.
+/// The definition a re-export or assigned alias stands for, or `name` when it
+/// is neither.
+pub(super) fn alias_target(
+    re_exports: &AHashMap<ModuleName, ModuleName>,
+    name: ModuleName,
+) -> ModuleName {
+    re_exports.get(&name).copied().unwrap_or(name)
+}
+
+/// Yield each `(callee, arg_offset)` a call to `name` binds to: the function(s)
+/// whose parameters the call's explicit arguments map to, paired with the number
+/// of implicit leading parameters (the receiver) to skip. `name` is `eff.name`
+/// with any alias already resolved, so an alias of a class reaches its constructor.
 pub(super) fn iter_callees<'a>(
     eff: &'a Effect,
+    name: ModuleName,
     classes: &'a ClassTable,
 ) -> impl Iterator<Item = (ModuleName, usize)> + 'a {
     let is_method = matches!(
         eff.kind,
         EffectKind::MethodCall | EffectKind::UnboundMethodCall | EffectKind::SuperMethodCall
     );
-    let is_constructor = !is_method && classes.contains(&eff.name);
+    let is_constructor = !is_method && classes.contains(&name);
 
     // Constructor calls dispatch to each constructor method (offset 1); empty
     // for non-constructor calls.
     let constructors = is_constructor
-        .then(|| constructor_method_names(eff.name, classes))
+        .then(|| constructor_method_names(name, classes))
         .into_iter()
         .flatten()
         .map(|method| (method, 1));
@@ -81,14 +93,14 @@ pub(super) fn iter_callees<'a>(
         // A `super()` call is bound, and its recorded name is the caller's own
         // method, whose signature an override mirrors.
         EffectKind::MethodCall | EffectKind::SuperMethodCall => {
-            match method_receiver_offset(&eff.name, classes, true) {
+            match method_receiver_offset(&name, classes, true) {
                 Some(offset) => (Some(offset), None),
                 // Unknown kind (e.g. a builtin / third-party class): assume an
                 // implicit receiver, as bound calls usually have one.
                 None => (Some(1), None),
             }
         }
-        EffectKind::UnboundMethodCall => match method_receiver_offset(&eff.name, classes, false) {
+        EffectKind::UnboundMethodCall => match method_receiver_offset(&name, classes, false) {
             Some(offset) => (Some(offset), None),
             // Unknown kind: the receiver may be explicit (0) or implicit (1), so
             // consider both to avoid missing a mutated parameter.
@@ -96,7 +108,6 @@ pub(super) fn iter_callees<'a>(
         },
         _ => (Some(0), None),
     };
-    let name = eff.name;
     let single = offset
         .into_iter()
         .chain(extra_offset)
@@ -116,6 +127,15 @@ impl ProjectInfo {
         } else {
             self.re_exports.contains_key(&call_name)
         }
+    }
+
+    /// [`iter_callees`] for `eff` once its name is resolved through this
+    /// project's aliases, as callable dispatch resolves it.
+    pub(super) fn callees<'a>(
+        &'a self,
+        eff: &'a Effect,
+    ) -> impl Iterator<Item = (ModuleName, usize)> + 'a {
+        iter_callees(eff, alias_target(&self.re_exports, eff.name), &self.classes)
     }
 
     pub(super) fn resolve_callable(&self, name: &ModuleName) -> Option<ModuleName> {

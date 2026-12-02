@@ -20,7 +20,6 @@ use crate::hasher::AHashSet;
 use crate::hasher::HashSetExt;
 use crate::manual_override;
 use crate::module_safety::FunctionSafety;
-use crate::project::dispatch::iter_callees;
 use crate::project::info::ProjectInfo;
 use crate::project::state::GlobalAnalysisState;
 use crate::project::types::ExecutionMode;
@@ -356,7 +355,7 @@ impl ProjectInfo {
                         // unresolved in this library may mutate it, but we can't tell here.
                         // This propagates a recoverable error that the reduce phase resolves.
                         if self.defers_cross_library_mutation(eff) {
-                            for (callee, _) in iter_callees(eff, &self.classes) {
+                            for (callee, _) in self.callees(eff) {
                                 if !self.functions.contains_key(&callee)
                                     && !self.mutated_params.contains_key(&callee)
                                 {

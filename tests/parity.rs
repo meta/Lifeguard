@@ -254,6 +254,28 @@ mod tests {
     }
 
     #[test]
+    fn assigned_alias_direct_call_agrees() {
+        // The alias is callable in both paths, so both must see that calling it
+        // mutates the imported module.
+        let other = r#"
+            VALUE = 1
+        "#;
+        let implib = r#"
+            def mutate(x):
+                x.attr = 1
+
+            alias = mutate
+        "#;
+        let app = r#"
+            import other
+            from implib import alias
+
+            alias(other)
+        "#;
+        assert_paths_agree_sharded(&[("other", other), ("implib", implib), ("app", app)]);
+    }
+
+    #[test]
     fn three_hop_cross_library_forwarding_agrees() {
         // Three hops, so the reduce cannot settle this in one pass: confirming
         // `relay` needs `forward` already known to mutate, which needs `sink`.

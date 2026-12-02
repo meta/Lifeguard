@@ -152,7 +152,7 @@ pub(super) fn compute_mutated_params(
                     }
                     // A call may bind to several callees (a constructor's
                     // __init__/__new__); resolve each owner's parameter names once.
-                    for (owner, arg_offset) in iter_callees(eff, classes) {
+                    for (owner, arg_offset) in iter_callees(eff, eff.name, classes) {
                         let owner_param_names = functions
                             .get(&owner)
                             .and_then(|module| analysis_map.get(module))
@@ -274,7 +274,7 @@ impl ProjectInfo {
                         if !wants_candidate && !wants_forwarding {
                             continue;
                         }
-                        for (callee, arg_offset) in iter_callees(eff, &self.classes) {
+                        for (callee, arg_offset) in self.callees(eff) {
                             // Already a known mutator here, so the map step applied it.
                             // A callee merely defined here is settled too when no
                             // forwarding is collected: only the incremental path can
@@ -457,7 +457,7 @@ impl ProjectInfo {
         if !call_data.has_unsafe_args() {
             return false;
         }
-        iter_callees(call_effect, &self.classes)
+        self.callees(call_effect)
             .any(|(callee, offset)| self.callee_mutates_imported_arg(call_data, &callee, offset))
     }
 
