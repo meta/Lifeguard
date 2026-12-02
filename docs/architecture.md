@@ -88,6 +88,7 @@ it means carrying guard-derived edges in the cache for the reduce to drop.
 
 **Analysis core**:
 - `source_analyzer.rs` - Main analysis engine for `.py` files, side-effect detection
+- `source_analyzer/patch_window.rs` - Module-level imports first read inside a patch window (`mock.patch("sys.stdout")`, `redirect_stdout`), recorded as implicit imports
 - `stub_analyzer.rs` - Analyzer for `.pyi` stub files, parses effect annotations
 - `analyzer.rs` - Dispatches a module to the source or stub analyzer (`AnalyzedModule`)
 - `project.rs` - Declares the project submodules and re-exports the analysis API
@@ -178,6 +179,7 @@ These are critical design decisions affecting correctness:
 - **`exec()` calls**: Module marked as UNSAFE and added to load_imports_eagerly set (differs from original analyzer)
 - **`sys.modules` access**: Module added to load_imports_eagerly set (subscript access and method calls depend on import ordering that lazy imports disrupts). Some subscript reads are exempted; see [load_imports_eagerly.md](load_imports_eagerly.md).
 - **`builtins.__import__` store**: Module added to load_imports_eagerly set (deferred imports resolve through `builtins.__import__`, so replacing or deleting it re-enters the module)
+- **Import read inside a patch window**: A module-level import first read inside a block that replaces process-wide state (`patch`/`patch.object`/`patch.dict` of `sys.argv`/`sys.stdout`/`sys.stderr`/`sys.stdin`/`sys.path`/`sys.meta_path`/`sys.path_hooks`/`os.environ`, or `redirect_stdout`/`redirect_stderr`) is recorded as an implicit import of the reader (only modules). The imported module then guards itself, so it loads at its first import in the binary instead of running under the patch
 - **Names only in the stub**: A module whose source-DB `.pyi` declares public names, none of which its `.py` binds, is added to load_imports_eagerly set (the `.py` is a loader its imports fill); it stays lazy-eligible
 
 ### Output Structure

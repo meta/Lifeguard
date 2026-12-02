@@ -67,6 +67,37 @@ A called import is **not** implicit if any of the following hold:
 
 The final result is: `called_imports − non_implicit_imports = implicit_imports`.
 
+### Imports Read Inside a Patch Window
+
+A module-level import that is first read inside a block replacing process-wide state is also
+an implicit import of the reader. Lazily, that import would run with the replacement installed:
+a module reading `sys.stdout.encoding` while it loads sees the test's mock instead of a stream.
+
+A block counts as a patch window when it is a `with` over, or a function or class decorated
+with, one of:
+
+- `patch("<target>")`, `patch.object(<obj>, "<attr>")` or `patch.dict(<target>, ...)`, positional
+  or by keyword, where the target is `sys.argv`, `sys.stdout`, `sys.stderr`, `sys.stdin`,
+  `sys.path`, `sys.meta_path`, `sys.path_hooks` or `os.environ`;
+- `redirect_stdout(...)` or `redirect_stderr(...)`.
+
+The patcher (`unittest.mock` or `mock`, `contextlib` or `contextlib2`) and the patched object are matched
+through the module's own imports, so `import sys as s` or `from unittest.mock import patch as
+p` still counts, and an application function of the same name does not. A patcher bound to a
+local name (`p = mock.patch`) or imported inside a function is missed.
+
+A class decorator patches the class's methods while they run, so only method bodies count; the
+class body itself runs at import.
+
+Names read inside the window that resolve to the module's own module-level imports are
+recorded, as the imported module and, for `from pkg import name`, `pkg`. Only names that are
+modules are kept: a guard naming something that never loads would keep its importer eager.
+The window's own expressions run before it opens and are not recorded. Calls into helper
+functions are not followed.
+
+Each recorded module guards itself in `lazy_eligible`, as any implicit import's target does, so
+it loads at its first import anywhere in the binary, not only from the reader.
+
 ### Phase 3: Output Integration
 
 `project/safety.rs::collect_implicit_imports` records each module's implicit imports in the concurrent `project/state.rs` store. `project/analysis.rs` consumes that store through `into_parts` and finalizes the safety map. `output/policy.rs` adds implicit imports to the `lazy_eligible` dict for passing modules: if module A is otherwise safe but has an implicit import of B, B is added to A's `lazy_eligible` set.
@@ -181,6 +212,7 @@ Implicit because `foo.bar`'s import of `foo.bar.baz` is a top-level import that 
 |---|---|
 | `src/module_effects.rs` | `ModuleEffects` struct with `pending_imports`, `called_imports`, `called_functions` |
 | `src/source_analyzer.rs` | Per-module AST traversal that populates `ModuleEffects` |
+| `src/source_analyzer/patch_window.rs` | Imports read inside a patch window (`ModuleEffects::patch_window_imports`) |
 | `src/project/implicit_imports.rs` | `compute_implicit_imports()` and `compute_implicit_imports_for_module()` — core detection |
 | `src/project/types.rs` / `src/project/builder.rs` | Shared analysis map and construction of immutable project facts after detection |
 | `src/project/safety.rs` / `src/project/state.rs` | Record implicit imports in concurrent module diagnostics |
