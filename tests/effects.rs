@@ -66,6 +66,22 @@ def f():
     }
 
     #[test]
+    fn test_global_var_for_target_stores() {
+        let code = r#"
+a = [1, 2, 3]
+b = 0
+
+def f():
+    global b
+    for a[0] in [1]:  # E: global-var-mutation
+        pass
+    for b in [1]:  # E: global-var-assign
+        pass
+"#;
+        check_effects(code);
+    }
+
+    #[test]
     fn test_global_var_method_mutation() {
         let code = r#"
 a = [1, 2, 3]

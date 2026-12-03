@@ -1848,7 +1848,8 @@ impl<'a> SourceAnalyzer<'a> {
 
     fn for_(&self, x: &StmtFor, output: &mut ModuleEffects) {
         // Body handled by stmt()
-        self.expr(&x.target, output);
+        self.check_assign_target(&x.target, output);
+        self.check_target_operands(&x.target, output);
         self.expr(&x.iter, output);
     }
 
