@@ -19,6 +19,17 @@ foo.bar = 1 # E: imported-module-assignment
     }
 
     #[test]
+    fn test_comprehension_target_stores() {
+        let code = r#"
+import foo
+items = [None for foo.bar in [1]]  # E: imported-module-assignment
+pairs = {None for (foo.baz, _) in [(1, 2)]}  # E: imported-module-assignment
+names = [foo for foo in [1]]
+"#;
+        check(code);
+    }
+
+    #[test]
     fn test_assign_to_module_var_effect() {
         let code = r#"
 import foo

@@ -49,6 +49,7 @@ for x in f():  # E: imported-function-call
             "f().x: int = 1  # E: imported-function-call",
             "f().x += 1  # E: imported-function-call",
             "for f()[f()] in []:  # E: imported-function-call\n    pass",
+            "[None for f()[f()] in [1]]  # E: imported-function-call",
             "with f() as f().x:  # E: imported-function-call\n    pass",
             "f()  # E: imported-function-call",
             "def g():\n    return f()  # E: imported-function-call",

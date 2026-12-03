@@ -16,6 +16,7 @@ use pyrefly_python::symbol_kind::SymbolKind;
 use pyrefly_util::visit::Visit;
 use ruff_python_ast::Arguments;
 use ruff_python_ast::CmpOp;
+use ruff_python_ast::Comprehension;
 use ruff_python_ast::Decorator;
 use ruff_python_ast::ExceptHandler;
 use ruff_python_ast::Expr;
@@ -1435,9 +1436,45 @@ impl<'a> SourceAnalyzer<'a> {
             Expr::Subscript(e) => self.check_subscript(e, output),
             Expr::Compare(e) => self.check_compare(e, output),
             Expr::Name(_) => self.check_name(x, output),
+            Expr::ListComp(e) => self.check_comprehension_targets(&e.generators, output),
+            Expr::SetComp(e) => self.check_comprehension_targets(&e.generators, output),
+            Expr::DictComp(e) => self.check_comprehension_targets(&e.generators, output),
+            Expr::Generator(e) => self.check_comprehension_targets(&e.generators, output),
             _ => (),
         }
         x.recurse(&mut |c| self.expr(c, output));
+    }
+
+    /// The expression visitor skips comprehension targets, so their stores are checked here.
+    fn check_comprehension_targets(
+        &self,
+        generators: &[Comprehension],
+        output: &mut ModuleEffects,
+    ) {
+        for generator in generators {
+            self.check_comprehension_target(&generator.target, output);
+        }
+    }
+
+    /// A bare name only binds a comprehension-local variable, so it is skipped: checking it
+    /// would report a store to an import the comprehension merely shadows.
+    fn check_comprehension_target(&self, target: &Expr, output: &mut ModuleEffects) {
+        match target {
+            Expr::Name(_) => {}
+            Expr::Tuple(e) => e
+                .elts
+                .iter()
+                .for_each(|t| self.check_comprehension_target(t, output)),
+            Expr::List(e) => e
+                .elts
+                .iter()
+                .for_each(|t| self.check_comprehension_target(t, output)),
+            Expr::Starred(e) => self.check_comprehension_target(&e.value, output),
+            _ => {
+                self.check_assign_target(target, output);
+                self.check_target_operands(target, output);
+            }
+        }
     }
 
     fn check_lambda(&self, lambda: &ExprLambda, output: &mut ModuleEffects) {
