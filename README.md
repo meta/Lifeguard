@@ -83,14 +83,14 @@ For larger projects where you need more control, you can generate a *source DB* 
 cargo run -- gen-source-db <INPUT_DIR> <OUTPUT_PATH>
 ```
 
-Optionally, if your project has library dependencies, you can point Lifeguard at your site-packages by adding a `lifeguard` section to your `pyproject.toml`:
+Optionally, if your project has library dependencies, you can point Lifeguard at your site-packages by adding a `tool.lifeguard` section to your `pyproject.toml`:
 
 ```toml
-[lifeguard]
+[tool.lifeguard]
 site_packages = "/path/to/site-packages"
 ```
 
-You can find out your site-packages path via `python -m site`. Both `gen-source-db` and `run-tree` read this section from `<INPUT_DIR>/pyproject.toml`. Relative `site_packages` paths are resolved against `INPUT_DIR`. You can override the setting with `--site-packages /path/to/site-packages`.
+You can find out your site-packages path via `python -m site`. Both `gen-source-db` and `run-tree` read this section from `<INPUT_DIR>/pyproject.toml`; a top-level `[lifeguard]` table is also accepted, but not both. When neither sets `site_packages`, the one under `[project]` is used. An unknown key in the Lifeguard table is an error. Relative `site_packages` paths are resolved against `INPUT_DIR`. You can override the setting with `--site-packages /path/to/site-packages`.
 
 **Note:** Discovery follows `import` statements at any nesting depth, including inside functions and conditional blocks, along with the `__init__.py` of every package above an imported module, but not dynamic imports such as `importlib.import_module()`. If Lifeguard reports missing modules, you may need to manually add entries to the generated source DB. For explicit lazy syntax, pass `--python-version 3.15` to both source discovery and analysis.
 
