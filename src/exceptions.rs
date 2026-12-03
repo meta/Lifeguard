@@ -180,6 +180,57 @@ mod tests {
     }
 
     #[test]
+    fn test_try_handler_names_requires_exact_match() {
+        let key_error = ModuleName::from_str("KeyError");
+        let type_error = ModuleName::from_str("TypeError");
+        let exception = ModuleName::from_str("Exception");
+        let cases = [
+            (TryHandler::Bare, true, false),
+            (TryHandler::typed(vec![]), false, false),
+            (TryHandler::typed(vec![key_error]), true, true),
+            (TryHandler::typed(vec![type_error]), false, false),
+            (TryHandler::typed(vec![exception]), true, false),
+            (
+                TryHandler::typed(vec![ModuleName::from_str("BaseException")]),
+                true,
+                false,
+            ),
+            (TryHandler::typed(vec![type_error, key_error]), true, true),
+            (TryHandler::typed(vec![type_error, exception]), true, false),
+            (
+                TryHandler::typed(vec![type_error, ModuleName::from_str("ValueError")]),
+                false,
+                false,
+            ),
+        ];
+        for (handler, catches, names) in cases {
+            assert_eq!(handler.catches(&key_error), catches, "{handler:?}");
+            assert_eq!(handler.names(&key_error), names, "{handler:?}");
+        }
+    }
+
+    #[test]
+    fn test_names_exception_tracks_enclosing_handlers() {
+        let key_error = ModuleName::from_str("KeyError");
+        let mut stack = BlockStack::new();
+        assert!(!stack.names_exception(&key_error));
+
+        stack.push(Block::TryBody(vec![TryHandler::typed(vec![key_error])]));
+        stack.push(Block::TryBody(vec![TryHandler::Bare]));
+        assert!(stack.names_exception(&key_error));
+        assert!(!stack.names_exception(&ModuleName::from_str("TypeError")));
+
+        stack.pop();
+        assert!(stack.names_exception(&key_error));
+        stack.pop();
+        assert!(!stack.names_exception(&key_error));
+
+        stack.push(Block::TryBody(vec![TryHandler::Bare]));
+        assert!(stack.catches_exception(&key_error));
+        assert!(!stack.names_exception(&key_error));
+    }
+
+    #[test]
     fn test_catches_exception_nested_try() {
         let mut stack = BlockStack::new();
         let outer = Block::TryBody(vec![TryHandler::typed(vec![ModuleName::from_str(
