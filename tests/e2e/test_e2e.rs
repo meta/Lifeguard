@@ -22,7 +22,7 @@ mod tests {
                 "--isolation-dir",
                 "test_lifeguard_build_integration",
                 "run",
-                "fbcode//safer_lazy_imports/automation:compare-strategy",
+                "fbcode//safer_lazy_imports/lifeguard/testdata/sample_project:sample_project",
             ])
             .output()
             .expect("failed to execute buck2");
@@ -45,7 +45,7 @@ mod tests {
                 "run",
                 "-c",
                 "python.safer_lazy_imports_mode=build_local",
-                "fbcode//safer_lazy_imports/automation:compare-strategy",
+                "fbcode//safer_lazy_imports/lifeguard/testdata/sample_project:sample_project",
             ])
             .output()
             .expect("failed to execute buck2");
