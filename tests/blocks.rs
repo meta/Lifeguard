@@ -66,6 +66,9 @@ for x in f():  # E: imported-function-call
             "try:\n    f()  # E: imported-function-call\nfinally:\n    pass",
             "try:\n    pass\nexcept f():  # E: imported-function-call\n    pass",
             "match f():  # E: imported-function-call\n    case _:\n        pass",
+            "match 1:\n    case 1 if f():  # E: imported-function-call\n        pass",
+            // A capture pattern binds `f`; it does not evaluate it.
+            "match 1:\n    case f:\n        pass",
         ];
 
         // Report every kind that was missed, not just the first.

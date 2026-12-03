@@ -1865,8 +1865,14 @@ impl<'a> SourceAnalyzer<'a> {
     }
 
     fn match_(&self, x: &StmtMatch, output: &mut ModuleEffects) {
-        // Body handled by stmt()
+        // Bodies handled by stmt()
         self.expr(&x.subject, output);
+        for case in &x.cases {
+            Visit::<Expr>::recurse(&case.pattern, &mut |e| self.expr(e, output));
+            if let Some(guard) = &case.guard {
+                self.expr(guard, output);
+            }
+        }
     }
 
     fn import_from(&self, x: &StmtImportFrom, output: &mut ModuleEffects) {

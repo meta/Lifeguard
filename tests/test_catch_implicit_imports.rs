@@ -66,6 +66,33 @@ mod tests {
     }
 
     #[test]
+    fn test_catch_implicit_import_in_match_pattern() {
+        let __main__ = r#"
+            import foo
+            import waldo
+
+            match 1:
+                case foo.bar.Bar:
+                    pass
+                case foo.baz.Baz():
+                    pass
+                case {foo.qux.Qux: _}:
+                    pass
+        "#;
+        let modules = vec![
+            ("__main__", __main__),
+            ("waldo", "import foo.bar, foo.baz, foo.qux"),
+            ("foo.bar", "Bar = 'Bar'"),
+            ("foo.baz", "class Baz: pass"),
+            ("foo.qux", "Qux = 'Qux'"),
+            ("foo.__init__", ""),
+        ];
+
+        let implicit_imports = vec![("__main__", vec!["foo.bar", "foo.baz", "foo.qux"])];
+        check_errors_and_implicit_imports(modules, implicit_imports);
+    }
+
+    #[test]
     fn test_catch_implicit_import_through_import_alias() {
         let __main__ = r#"
             import foo as f
