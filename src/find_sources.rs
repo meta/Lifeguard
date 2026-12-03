@@ -19,6 +19,7 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use anyhow::Result;
+use anyhow::bail;
 use itertools::Itertools;
 use ruff_python_ast::Stmt;
 use ruff_python_ast::statement_visitor::StatementVisitor;
@@ -38,11 +39,41 @@ use crate::source_map::resolve_source_map;
 #[derive(Deserialize)]
 struct PyprojectToml {
     lifeguard: Option<LifeguardConfig>,
+    tool: Option<ToolTables>,
+    project: Option<ProjectTable>,
+}
+
+/// Only `site_packages`; the rest of `[project]` belongs to the packaging standard.
+#[derive(Deserialize)]
+struct ProjectTable {
+    site_packages: Option<String>,
 }
 
 #[derive(Deserialize)]
+struct ToolTables {
+    lifeguard: Option<LifeguardConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LifeguardConfig {
     site_packages: Option<String>,
+}
+
+impl PyprojectToml {
+    /// `site_packages` from `[tool.lifeguard]` (or the legacy top-level `[lifeguard]`),
+    /// falling back to `[project]`.
+    fn into_site_packages(self) -> Result<Option<String>> {
+        let lifeguard = match (self.lifeguard, self.tool.and_then(|t| t.lifeguard)) {
+            (Some(_), Some(_)) => bail!(
+                "pyproject.toml has both [lifeguard] and [tool.lifeguard]; keep only [tool.lifeguard]"
+            ),
+            (legacy, tool) => tool.or(legacy),
+        };
+        Ok(lifeguard
+            .and_then(|l| l.site_packages)
+            .or_else(|| self.project.and_then(|p| p.site_packages)))
+    }
 }
 
 fn build_source_db_key(path: &Path) -> String {
@@ -234,7 +265,10 @@ fn load_site_packages(input_dir: &Path) -> Result<Option<PathBuf>> {
     let pyproject: PyprojectToml = toml::from_str(&content)
         .with_context(|| format!("Failed to parse {}", pyproject_path.display()))?;
 
-    let sp_str = match pyproject.lifeguard.and_then(|l| l.site_packages) {
+    let site_packages = pyproject
+        .into_site_packages()
+        .with_context(|| format!("Invalid {}", pyproject_path.display()))?;
+    let sp_str = match site_packages {
         Some(s) => s,
         None => return Ok(None),
     };
@@ -256,7 +290,7 @@ fn load_site_packages(input_dir: &Path) -> Result<Option<PathBuf>> {
 /// Build the source-DB `build_map` for `input_dir` by seeding with every
 /// `.py` file under it (whose path components are valid Python identifiers)
 /// and then following imports transitively. If `site_packages_override` is
-/// Some, it takes precedence over the `[lifeguard].site_packages` entry in
+/// Some, it takes precedence over the `site_packages` entry (`[tool.lifeguard]`, else `[project]`) in
 /// `<input_dir>/pyproject.toml`. Imports that resolve under site-packages
 /// are included as well. Returns the map (rel-path → abs-path) and the
 /// number of seed files (rest came from import-following).

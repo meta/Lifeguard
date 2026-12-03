@@ -216,4 +216,93 @@ class C:
             ]),
         );
     }
+
+    fn build_with_pyproject(pyproject: &str) -> anyhow::Result<BTreeSet<String>> {
+        let tmp = populate_temp_dir(&[
+            ("proj/pyproject.toml", pyproject),
+            ("proj/main.py", "import foo\n"),
+            ("sp/foo/__init__.py", ""),
+        ]);
+        let (build_map, _) =
+            build_source_db(&tmp.path().join("proj"), None, default_python_version())?;
+        Ok(build_map.into_keys().collect())
+    }
+
+    #[test]
+    fn test_reads_site_packages_from_tool_lifeguard_table() {
+        let keys = build_with_pyproject("[tool.lifeguard]\nsite_packages = \"../sp\"\n").unwrap();
+        assert_eq!(
+            keys,
+            BTreeSet::from(["main.py".to_owned(), "foo/__init__.py".to_owned()]),
+            "[tool.lifeguard] site_packages should be followed",
+        );
+    }
+
+    #[test]
+    fn test_reads_site_packages_from_top_level_lifeguard_table() {
+        let keys = build_with_pyproject("[lifeguard]\nsite_packages = \"../sp\"\n").unwrap();
+        assert!(keys.contains("foo/__init__.py"), "{keys:?}");
+    }
+
+    #[test]
+    fn test_rejects_both_lifeguard_tables() {
+        let err = build_with_pyproject(
+            "[lifeguard]\nsite_packages = \"../sp\"\n\n[tool.lifeguard]\nsite_packages = \"../sp\"\n",
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("both [lifeguard] and [tool.lifeguard]"),
+            "{err:#}",
+        );
+    }
+
+    #[test]
+    fn test_rejects_unknown_key_in_lifeguard_table() {
+        let err =
+            build_with_pyproject("[tool.lifeguard]\nsite-packages = \"../sp\"\n").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("unknown field `site-packages`"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn test_reads_site_packages_from_project_table() {
+        let keys =
+            build_with_pyproject("[project]\nname = \"app\"\nsite_packages = \"../sp\"\n").unwrap();
+        assert!(keys.contains("foo/__init__.py"), "{keys:?}");
+    }
+
+    #[test]
+    fn test_lifeguard_table_overrides_project_site_packages() {
+        let tmp = populate_temp_dir(&[
+            (
+                "proj/pyproject.toml",
+                "[project]\nsite_packages = \"../other\"\n\n[tool.lifeguard]\nsite_packages = \"../sp\"\n",
+            ),
+            ("proj/main.py", "import foo\nimport bar\n"),
+            ("sp/foo/__init__.py", ""),
+            ("other/bar/__init__.py", ""),
+        ]);
+        let (build_map, _) =
+            build_source_db(&tmp.path().join("proj"), None, default_python_version()).unwrap();
+        let keys: BTreeSet<String> = build_map.into_keys().collect();
+        assert_eq!(
+            keys,
+            BTreeSet::from(["main.py".to_owned(), "foo/__init__.py".to_owned()]),
+            "[tool.lifeguard] wins over [project]",
+        );
+    }
+
+    #[test]
+    fn test_ignores_standard_project_keys() {
+        let keys = build_with_pyproject("[project]\nname = \"app\"\nversion = \"1.0\"\n").unwrap();
+        assert_eq!(keys, BTreeSet::from(["main.py".to_owned()]));
+    }
+
+    #[test]
+    fn test_ignores_unrelated_tool_tables() {
+        let keys = build_with_pyproject("[tool.black]\nline-length = 88\n").unwrap();
+        assert_eq!(keys, BTreeSet::from(["main.py".to_owned()]));
+    }
 }
