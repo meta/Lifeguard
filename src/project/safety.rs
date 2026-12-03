@@ -18,6 +18,8 @@ use crate::class::FieldKind;
 use crate::effects::EffectKind;
 use crate::errors::ErrorKind;
 use crate::errors::SafetyError;
+use crate::exports::Attribute;
+use crate::exports::Exports;
 use crate::hasher::AHashMap;
 use crate::hasher::AHashSet;
 use crate::hasher::HashSetExt;
@@ -38,8 +40,11 @@ use crate::project::types::ExecutionMode;
 use crate::project::types::SafetyMap;
 use crate::resolution::NameSearch;
 use crate::resolution::WalkedBases;
+use crate::resolution::binds_import;
 use crate::resolution::get_function_safety;
 use crate::resolution::resolve_program;
+use crate::resolution::unknown_class_creation_errors;
+use crate::source_map::ModuleProvider;
 use crate::traits::ModuleNameExt;
 
 impl ProjectInfo {
@@ -48,6 +53,8 @@ impl ProjectInfo {
         &self,
         safety_map: &SafetyMap,
         import_graph: &ImportGraph,
+        exports: &Exports,
+        sources: &impl ModuleProvider,
     ) {
         let mut walked = WalkedBases::default();
         for entry in safety_map.iter() {
@@ -55,15 +62,52 @@ impl ProjectInfo {
                 walked.record(*entry.key(), &safety.force_imports_eager_overrides);
             }
         }
-        if walked.is_empty() {
-            return;
-        }
+        let imported_from: AHashSet<ModuleName> = exports
+            .par_re_exports()
+            .map(|(_, _, (imported, _))| imported.module)
+            .filter(|module| !self.analysis_map.contains_key(module))
+            .collect();
         safety_map.par_iter_mut().for_each(|mut entry| {
             let module = *entry.key();
             let SafetyResult::Ok(safety) = entry.value_mut() else {
                 return;
             };
             let candidates = std::mem::take(&mut safety.subclass_candidates);
+            safety.errors.extend(unknown_class_creation_errors(
+                &candidates,
+                |name| match self.class_bases.get(name) {
+                    Some(bases) => Some(bases.as_slice()),
+                    None => self.classes.lookup(name).map(|_| &[][..]),
+                },
+                |name| {
+                    exports
+                        .get_re_export(&Attribute::from_module_name(name))
+                        .map(|(target, _)| target.as_module_name())
+                },
+                |name| match self.analysis_map.get(name) {
+                    Some(_) => Some(!sources.is_stub(name) || sources.overrides_source(name)),
+                    None if imported_from.contains(name) => Some(false),
+                    None => {
+                        let (owner, attr) = name.as_str().rsplit_once('.')?;
+                        let owner = ModuleName::from_str(owner);
+                        let imports = import_graph
+                            .get_imports(&owner)
+                            .chain(
+                                import_graph
+                                    .get_missing_imports(&owner)
+                                    .into_iter()
+                                    .flatten(),
+                            )
+                            .chain(
+                                import_graph
+                                    .get_ambiguous_imports(&owner)
+                                    .into_iter()
+                                    .flatten(),
+                            );
+                        binds_import(imports, attr).then_some(false)
+                    }
+                },
+            ));
             safety.errors.extend(walked.registration_errors(
                 module,
                 &candidates,

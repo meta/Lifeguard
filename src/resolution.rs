@@ -28,6 +28,7 @@ use crate::module_safety::MutationCandidateSite;
 use crate::module_safety::SubclassCandidate;
 use crate::names::enclosing_module;
 use crate::names::enclosing_module_str;
+use crate::traits::ModuleNameExt;
 
 pub(crate) struct ResolutionOutcome {
     pub promoted: Vec<(ModuleName, String)>,
@@ -46,6 +47,114 @@ pub(crate) struct ResolutionOutcome {
 pub(crate) fn unqualified_index_key(metadata: &str) -> Option<&str> {
     let name = metadata.trim_end_matches("()");
     (!name.contains('.')).then_some(name)
+}
+
+/// An error for each candidate inheriting, through re-exports, from an attribute of an
+/// instance: `pool.Base` hides whatever class-creation hook its factory installs.
+///
+/// `bases` is `Some` for every known class, leaves included. `module_kind` is `Some` for
+/// every known module, `true` only for analyzed source. A name something imports from, or
+/// its owner binds by import ([`binds_import`]), counts as a stub module, so native
+/// extensions and modules missing from the source DB are not instances.
+pub(crate) fn unknown_class_creation_errors<'a>(
+    candidates: &'a [SubclassCandidate],
+    bases: impl Fn(&ModuleName) -> Option<&'a [ModuleName]> + 'a,
+    alias: impl Fn(&ModuleName) -> Option<ModuleName> + 'a,
+    module_kind: impl Fn(&ModuleName) -> Option<bool> + 'a,
+) -> impl Iterator<Item = SafetyError> + 'a {
+    let mut seen = AHashSet::new();
+    let mut stack = Vec::new();
+    candidates.iter().filter_map(move |candidate| {
+        seen.clear();
+        stack.clear();
+        stack.extend(bases(&candidate.class).into_iter().flatten().copied());
+        let unknown = loop {
+            let Some(base) = stack.pop() else {
+                break false;
+            };
+            let base = canonical_base(base, &bases, &alias);
+            if !seen.insert(base) {
+                continue;
+            }
+            match bases(&base) {
+                Some(parents) => stack.extend(parents.iter().copied()),
+                None if is_instance_attribute(&base, &bases, &module_kind) => break true,
+                None => {}
+            }
+        };
+        unknown.then(|| candidate_error(ErrorKind::UnknownClassCreation, candidate))
+    })
+}
+
+/// Follows re-exports until `base` names a class or stops moving, for at most 32 hops.
+///
+/// Stops once a target extends the name it replaced (`pkg.main` -> `pkg.main.main`): the
+/// prefix is then a module path, and re-applying its alias would grow the name forever.
+fn canonical_base<'a>(
+    mut base: ModuleName,
+    bases: impl Fn(&ModuleName) -> Option<&'a [ModuleName]>,
+    alias: impl Fn(&ModuleName) -> Option<ModuleName>,
+) -> ModuleName {
+    for _ in 0..32 {
+        if bases(&base).is_some() {
+            break;
+        }
+        let Some((offset, target)) = std::iter::once((base, base.as_str().len()))
+            .chain(base.iter_parents())
+            .find_map(|(prefix, offset)| Some((offset, alias(&prefix)?)))
+        else {
+            break;
+        };
+        let next = match base.as_str().get(offset + 1..) {
+            Some(suffix) => target.append_str(suffix),
+            None => target,
+        };
+        let extends = next == base || base.is_ancestor_of(&next);
+        base = next;
+        if extends {
+            break;
+        }
+    }
+    base
+}
+
+/// `pkg.value.Base` where `pkg.value` is neither a module nor a class and the nearest known
+/// module above it is analyzed source.
+fn is_instance_attribute<'a>(
+    base: &ModuleName,
+    bases: impl Fn(&ModuleName) -> Option<&'a [ModuleName]>,
+    module_kind: impl Fn(&ModuleName) -> Option<bool>,
+) -> bool {
+    base.parent().is_some_and(|receiver| {
+        module_kind(&receiver).is_none()
+            && bases(&receiver).is_none()
+            && receiver
+                .iter_parents()
+                .find_map(|(module, _)| module_kind(&module))
+                .unwrap_or(false)
+    })
+}
+
+/// Whether `imports` bind `attr` in their importer: `import attr` or `from pkg import attr`.
+pub(crate) fn binds_import<'a>(
+    mut imports: impl Iterator<Item = &'a ModuleName>,
+    attr: &str,
+) -> bool {
+    imports.any(|import| {
+        import
+            .as_str()
+            .strip_suffix(attr)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
+    })
+}
+
+fn candidate_error(kind: ErrorKind, candidate: &SubclassCandidate) -> SafetyError {
+    let error = SafetyError::new(kind, candidate.class.as_str().to_owned(), candidate.range);
+    if candidate.from_main_guard {
+        error.from_main_guard()
+    } else {
+        error
+    }
 }
 
 /// Each walked base, with the modules whose `__subclasses__()` call names it.
@@ -90,20 +199,9 @@ impl WalkedBases {
         candidates
             .iter()
             .filter(move |candidate| {
-                inherits_from(class_bases, &candidate.class, &walked_elsewhere)
+                !self.is_empty() && inherits_from(class_bases, &candidate.class, &walked_elsewhere)
             })
-            .map(|candidate| {
-                let error = SafetyError::new(
-                    ErrorKind::SubclassRegistration,
-                    candidate.class.as_str().to_owned(),
-                    candidate.range,
-                );
-                if candidate.from_main_guard {
-                    error.from_main_guard()
-                } else {
-                    error
-                }
-            })
+            .map(|candidate| candidate_error(ErrorKind::SubclassRegistration, candidate))
     }
 }
 

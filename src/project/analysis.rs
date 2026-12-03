@@ -67,7 +67,7 @@ pub fn run_analysis(
         ProjectInfo::new(analysis_map, exports)
     });
     let safety_map = time("  Collecting errors", || {
-        info.collect_errors_from_project(mode, import_graph)
+        info.collect_errors_from_project(mode, import_graph, exports, sources)
     });
     time("  Filtering out stubs", || {
         filter_out_stubs(&safety_map, sources)
@@ -81,8 +81,7 @@ pub fn run_analysis(
         rayon::join(
             || {
                 info.classes
-                    .base_edges()
-                    .into_par_iter()
+                    .par_class_edges()
                     .filter(|(class, _)| owned(class))
                     .collect()
             },
@@ -239,6 +238,8 @@ impl ProjectInfo {
         &self,
         mode: ExecutionMode,
         import_graph: &ImportGraph,
+        exports: &Exports,
+        sources: &impl ModuleProvider,
     ) -> SafetyMap {
         let state = GlobalAnalysisState::new(&self.analysis_map, mode);
 
@@ -280,7 +281,7 @@ impl ProjectInfo {
         let safety_map = self.finalize_safety_map(state, mode);
 
         if mode == ExecutionMode::WholeProgram {
-            self.apply_subclass_registrations(&safety_map, import_graph);
+            self.apply_subclass_registrations(&safety_map, import_graph, exports, sources);
         }
         if mode == ExecutionMode::Incremental {
             let facts = self.collect_cross_library_facts(import_graph, CollectForwarding::Yes);

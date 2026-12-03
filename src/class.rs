@@ -116,6 +116,16 @@ impl ClassTable {
             .collect()
     }
 
+    /// Every class FQN with its bases, leaves included, so the reduce can tell a class
+    /// from an instance attribute.
+    pub(crate) fn par_class_edges(
+        &self,
+    ) -> impl ParallelIterator<Item = (ModuleName, Vec<ModuleName>)> {
+        self.table
+            .par_iter()
+            .map(|(name, class)| (*name, class.bases.clone()))
+    }
+
     /// Class FQN -> its declared metaclass FQN, for classes that declare one.
     pub fn metaclass_edges(&self) -> Vec<(ModuleName, ModuleName)> {
         self.table

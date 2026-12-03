@@ -123,6 +123,8 @@ pub enum ErrorKind {
     /// `os.chroot()` is called. The program's own files are outside the new root, so any import
     /// still deferred when it runs cannot load: nothing in the program may defer.
     ChrootCall,
+    /// Class creation through an unresolved instance attribute may register a model.
+    UnknownClassCreation,
 }
 
 impl ErrorKind {

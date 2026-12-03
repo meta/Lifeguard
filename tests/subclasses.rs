@@ -16,11 +16,13 @@ mod tests {
     use lifeguard::runner::Options;
     use lifeguard::runner::default_python_version;
     use lifeguard::test_lib::CacheDelivery;
+    use lifeguard::test_lib::ParityFixture;
     use lifeguard::test_lib::TestSources;
     use lifeguard::test_lib::assert_passing;
     use lifeguard::test_lib::assert_paths_agree_sharded;
     use lifeguard::test_lib::assert_paths_agree_sharded_with_options;
     use lifeguard::test_lib::check_all;
+    use lifeguard::test_lib::check_all_with_stubs;
     use lifeguard::test_lib::has_lazy_eligible_dep;
     use lifeguard::test_lib::run_analysis_on;
     use lifeguard::test_lib::run_incremental_analysis_on_groups;
@@ -52,6 +54,59 @@ mod tests {
     }
 
     #[test]
+    fn dynamic_instance_base_requires_model_registration() {
+        for import in [
+            "from db import pool",
+            "from facade import pool",
+            "from facade import pool as alias\npool = alias",
+        ] {
+            let model =
+                format!("{import}\nclass Row(pool.Base): pass  # E: unknown-class-creation");
+            let modules = vec![
+                (
+                    "db",
+                    "registry = []\ndef make_base():\n    class Base:\n        def __init_subclass__(cls): registry.append(cls)\n    return Base\nclass Pool:\n    def __init__(self): self.Base = make_base()\npool = Pool()",
+                ),
+                ("facade", "from db import pool"),
+                ("models", model.as_str()),
+                ("consumer", "import models"),
+                ("model_facade", "from models import Row"),
+                (
+                    "child",
+                    "from model_facade import Row\nclass Child(Row): pass  # E: unknown-class-creation",
+                ),
+                ("user", "import child"),
+            ];
+            check_all(modules.clone());
+            let output = run_lifeguard_analysis(&modules);
+            assert!(
+                has_lazy_eligible_dep(&output, "consumer", "models"),
+                "{import}"
+            );
+            assert!(
+                has_lazy_eligible_dep(&output, "user", "child"),
+                "inherited: {import}"
+            );
+            assert!(!loads_imports_eagerly(&output, "models"), "{import}");
+            let groups: Vec<_> = modules.iter().map(|module| vec![*module]).collect();
+            let sharded = run_incremental_analysis_on_groups(
+                &groups,
+                CacheDelivery::Serialized,
+                &test_options(),
+            );
+            assert!(
+                has_lazy_eligible_dep(sharded.analysis(), "consumer", "models"),
+                "serialized: {import}"
+            );
+            assert!(
+                has_lazy_eligible_dep(sharded.analysis(), "user", "child"),
+                "serialized inherited: {import}"
+            );
+            assert_paths_agree_sharded(&modules);
+        }
+    }
+
+    #[test]
     fn named_and_stub_class_bases_remain_lazy() {
         for model in [
             "from facade import Outer, Protocol\nclass Row(Outer.Inner): pass\nclass P(Protocol): pass",
@@ -74,6 +129,75 @@ mod tests {
             );
             assert_paths_agree_sharded(&modules);
         }
+    }
+
+    #[test]
+    fn module_valued_bases_remain_lazy() {
+        for (helper, model) in [
+            (
+                "from pkg._native import helper",
+                "import pkg\nclass Row(pkg._native.Base): pass",
+            ),
+            (
+                "import missing",
+                "from pkg import missing\nclass Row(missing.Base): pass",
+            ),
+            (
+                "import base",
+                "from pkg import base\nclass Row(base.Base): pass",
+            ),
+        ] {
+            let modules = vec![
+                ("base", "class Base: pass"),
+                ("pkg", helper),
+                ("models", model),
+                ("consumer", "import models"),
+            ];
+            check_all(modules.clone());
+            assert_passing(
+                &run_lifeguard_analysis(&modules),
+                vec!["base", "pkg", "models", "consumer"],
+            );
+            assert_paths_agree_sharded(&modules);
+        }
+    }
+
+    /// `pkg.main` is both a submodule and the attribute shadowing it, as in `unittest.main`.
+    #[test]
+    fn attribute_shadowing_its_submodule_is_not_an_instance() {
+        let modules = vec![
+            ("pkg.main", "class Program: pass\nmain = Program"),
+            ("pkg", "from .main import main"),
+            ("models", "import pkg\nclass Row(pkg.main): pass"),
+        ];
+        check_all(modules.clone());
+        let passes = |result: &LifeGuardAnalysis| {
+            result
+                .summary
+                .passing_modules
+                .contains(&ModuleName::from_str("models"))
+        };
+        let groups: Vec<_> = modules.iter().map(|module| vec![*module]).collect();
+        assert!(passes(&run_lifeguard_analysis(&modules)));
+        assert!(passes(
+            run_incremental_analysis_on_groups(&groups, CacheDelivery::Serialized, &test_options())
+                .analysis()
+        ));
+    }
+
+    #[test]
+    fn stub_override_dynamic_receiver_agrees_across_shards() {
+        let modules = vec![
+            ("shim", "ns: object"),
+            (
+                "models",
+                "import shim\nclass Row(shim.ns.Base): pass  # E: unknown-class-creation",
+            ),
+            ("consumer", "import models"),
+        ];
+        check_all_with_stubs(modules.clone(), &["shim"]);
+        let fixture = ParityFixture::new(&modules).with_stubs(&["shim"]);
+        assert_paths_agree_sharded(fixture);
     }
 
     /// `class Sub(Base)` appends to `Base.__subclasses__()` with no user code to

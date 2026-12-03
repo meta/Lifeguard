@@ -55,7 +55,9 @@ use crate::pyrefly::sys_info::PythonVersion;
 use crate::resolution::NameSearch;
 use crate::resolution::ResolutionOutcome;
 use crate::resolution::WalkedBases;
+use crate::resolution::binds_import;
 use crate::resolution::resolve_program;
+use crate::resolution::unknown_class_creation_errors;
 use crate::resolution::unqualified_index_key;
 use crate::runner::warn_unknown_main_module;
 use crate::safety_resolver::DecoratorVerdictMap;
@@ -209,7 +211,8 @@ impl ReduceWorkspace {
     /// Resolve cross-library errors and consume the mutable reduce workspace.
     pub fn resolve(mut self, main_module: Option<ModuleName>) -> ResolvedCache {
         self.apply_main_module(main_module);
-        self.cache.resolve_cross_library_errors(self.merged);
+        self.cache
+            .resolve_cross_library_errors(self.merged, &self.graph_only_stubs);
         ResolvedCache {
             cache: self.cache,
             graph_only_stubs: self.graph_only_stubs,
@@ -592,7 +595,11 @@ impl LibraryCache {
                 Some((module, format!("{}.{key}", module.as_str()), verdict))
             };
         let mro = |class: &ModuleName| -> Vec<ModuleName> {
-            if ctx.class_bases.contains_key(class) {
+            if ctx
+                .class_bases
+                .get(class)
+                .is_some_and(|bases| !bases.is_empty())
+            {
                 c3_linearize(ctx.class_bases, class)
             } else {
                 vec![*class]
@@ -644,9 +651,66 @@ impl LibraryCache {
         });
     }
 
+    /// Unknown class creations per module, in `self.modules` order. Reads the import
+    /// edges as the map phase recorded them, so it must run before import resolution.
+    fn unknown_class_creations(
+        &self,
+        class_bases: &AHashMap<ModuleName, Vec<ModuleName>>,
+        exports: &ReExportTargets<'_>,
+        modules: &AHashSet<ModuleName>,
+        graph_only_stubs: &AHashSet<ModuleName>,
+    ) -> Vec<Vec<SafetyError>> {
+        let by_name: AHashMap<ModuleName, &CachedModule> = self
+            .modules
+            .iter()
+            .map(|module| (module.name, module))
+            .collect();
+        let imported_from: AHashSet<ModuleName> = exports
+            .par_iter()
+            .map(|(_, (module, _))| *module)
+            .filter(|module| !modules.contains(module))
+            .collect();
+        self.modules
+            .par_iter()
+            .map(|module| {
+                unknown_class_creation_errors(
+                    &module.subclass_candidates,
+                    |name| class_bases.get(name).map(Vec::as_slice),
+                    |name| {
+                        let (owner, attr) = name.as_str().rsplit_once('.')?;
+                        let (target, attr) = exports.get(&(ModuleName::from_str(owner), attr))?;
+                        Some(if attr.is_empty() {
+                            *target
+                        } else {
+                            target.append_str(attr)
+                        })
+                    },
+                    |name| {
+                        if modules.contains(name) {
+                            return Some(!graph_only_stubs.contains(name));
+                        }
+                        if imported_from.contains(name) {
+                            return Some(false);
+                        }
+                        let (owner, attr) = name.as_str().rsplit_once('.')?;
+                        let owner = by_name.get(&ModuleName::from_str(owner))?;
+                        let imports = owner
+                            .imports
+                            .iter()
+                            .chain(&owner.missing_imports)
+                            .chain(&owner.ambiguous_imports);
+                        binds_import(imports, attr).then_some(false)
+                    },
+                )
+                .collect()
+            })
+            .collect()
+    }
+
     fn apply_subclass_registrations(
         &mut self,
         class_bases: &AHashMap<ModuleName, Vec<ModuleName>>,
+        unknown_class_creations: Vec<Vec<SafetyError>>,
     ) {
         let mut walked = WalkedBases::default();
         let mut walker_imports: AHashMap<ModuleName, AHashSet<ModuleName>> = AHashMap::default();
@@ -657,31 +721,35 @@ impl LibraryCache {
                 walker_imports.insert(module.name, module.imports.clone());
             }
         }
-        if walked.is_empty() {
-            return;
-        }
-        self.modules.par_iter_mut().for_each(|module| {
-            let candidates = std::mem::take(&mut module.subclass_candidates);
-            if let CachedSafety::Ok(ref mut safety) = module.safety {
-                safety.errors.extend(walked.registration_errors(
-                    module.name,
-                    &candidates,
-                    class_bases,
-                    |walker, imported| {
-                        walker_imports
-                            .get(walker)
-                            .is_some_and(|imports| imports.contains(imported))
-                    },
-                ));
-            }
-        });
+        self.modules
+            .par_iter_mut()
+            .zip(unknown_class_creations)
+            .for_each(|(module, unknown)| {
+                let candidates = std::mem::take(&mut module.subclass_candidates);
+                if let CachedSafety::Ok(ref mut safety) = module.safety {
+                    safety.errors.extend(unknown);
+                    safety.errors.extend(walked.registration_errors(
+                        module.name,
+                        &candidates,
+                        class_bases,
+                        |walker, imported| {
+                            walker_imports
+                                .get(walker)
+                                .is_some_and(|imports| imports.contains(imported))
+                        },
+                    ));
+                }
+            });
     }
 
     /// Resolve missing imports against the merged cache and selectively clear
     /// false errors using per-function safety verdicts.
-    fn resolve_cross_library_errors(&mut self, merged: MergedClassFacts) {
+    fn resolve_cross_library_errors(
+        &mut self,
+        merged: MergedClassFacts,
+        graph_only_stubs: &AHashSet<ModuleName>,
+    ) {
         let module_names: AHashSet<ModuleName> = self.modules.iter().map(|m| m.name).collect();
-        let ambiguous_resolved = self.resolve_ambiguous_imports(&module_names);
 
         let mut class_bases = merged.class_bases;
         fold_fqn_lists(&mut class_bases, std::mem::take(&mut self.class_bases));
@@ -712,6 +780,13 @@ impl LibraryCache {
                 )
             })
             .collect();
+        let unknown_class_creations = self.unknown_class_creations(
+            &class_bases,
+            &reexport_targets,
+            &module_names,
+            graph_only_stubs,
+        );
+        let ambiguous_resolved = self.resolve_ambiguous_imports(&module_names);
 
         let mut func_safety_by_module: AHashMap<ModuleName, AHashMap<String, FunctionSafetyInfo>> =
             self.modules
@@ -821,7 +896,7 @@ impl LibraryCache {
             reexport_targets: &reexport_targets,
         };
         self.apply_class_creations(&ctx, &class_metaclasses);
-        self.apply_subclass_registrations(&class_bases);
+        self.apply_subclass_registrations(&class_bases, unknown_class_creations);
         self.finalize_resolution(&ctx, &outcome);
         self.resolve_property_candidates(&ctx, &exports.return_types, &outcome, &class_properties);
         drop(reexport_targets);
@@ -1106,7 +1181,7 @@ mod tests {
             ..Default::default()
         };
 
-        cache.resolve_cross_library_errors(MergedClassFacts::default());
+        cache.resolve_cross_library_errors(MergedClassFacts::default(), &AHashSet::default());
 
         assert!(
             cache.modules.iter().all(CachedModule::is_safe),
@@ -1168,7 +1243,7 @@ mod tests {
             ..Default::default()
         };
 
-        cache.resolve_cross_library_errors(MergedClassFacts::default());
+        cache.resolve_cross_library_errors(MergedClassFacts::default(), &AHashSet::default());
 
         let errors = cache
             .modules
@@ -1222,7 +1297,7 @@ mod tests {
             ..Default::default()
         };
 
-        cache.resolve_cross_library_errors(MergedClassFacts::default());
+        cache.resolve_cross_library_errors(MergedClassFacts::default(), &AHashSet::default());
 
         assert!(
             !cache.modules.iter().all(CachedModule::is_safe),
@@ -1266,7 +1341,7 @@ mod tests {
             ..Default::default()
         };
 
-        cache.resolve_cross_library_errors(MergedClassFacts::default());
+        cache.resolve_cross_library_errors(MergedClassFacts::default(), &AHashSet::default());
 
         assert!(
             cache.modules.iter().all(CachedModule::is_safe),
@@ -1314,7 +1389,7 @@ mod tests {
             ..Default::default()
         };
 
-        cache.resolve_cross_library_errors(MergedClassFacts::default());
+        cache.resolve_cross_library_errors(MergedClassFacts::default(), &AHashSet::default());
 
         let caller = cache
             .modules
