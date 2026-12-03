@@ -121,6 +121,7 @@ except (ValueError, Exception):
     #[test]
     fn test_qualified_handler() {
         let code = r#"
+import builtins
 try:
     raise RuntimeError("bye!") # E: unhandled-exception
 except builtins.RuntimeError:
@@ -132,6 +133,7 @@ except builtins.RuntimeError:
     #[test]
     fn test_qualified_handler_exception() {
         let code = r#"
+import builtins
 try:
     raise RuntimeError("bye!")
 except builtins.Exception:
@@ -143,6 +145,7 @@ except builtins.Exception:
     #[test]
     fn test_qualified_handler_not_exception() {
         let code = r#"
+import builtins
 try:
     raise SystemExit() # E: unhandled-exception
 except builtins.Exception:
@@ -154,6 +157,7 @@ except builtins.Exception:
     #[test]
     fn test_qualified_handler_base_exception() {
         let code = r#"
+import builtins
 try:
     raise SystemExit()
 except builtins.BaseException:

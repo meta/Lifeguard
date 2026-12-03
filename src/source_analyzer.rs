@@ -1813,6 +1813,9 @@ impl<'a> SourceAnalyzer<'a> {
         self.stmts_with_called_imports(&x.body, output);
         self.cursor.leave_block();
         for ExceptHandler::ExceptHandler(e) in &x.handlers {
+            if let Some(typ) = &e.type_ {
+                self.expr(typ, output);
+            }
             self.stmts(&e.body, output);
         }
         self.stmts(&x.orelse, output);

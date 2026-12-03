@@ -44,6 +44,28 @@ mod tests {
     }
 
     #[test]
+    fn test_catch_implicit_import_in_except_clause() {
+        let __main__ = r#"
+            import foo
+            import waldo
+
+            try:
+                pass
+            except foo.bar.Error:
+                pass
+        "#;
+        let modules = vec![
+            ("__main__", __main__),
+            ("waldo", "import foo.bar"),
+            ("foo.bar", "class Error(Exception): pass"),
+            ("foo.__init__", ""),
+        ];
+
+        let implicit_imports = vec![("__main__", vec!["foo.bar"])];
+        check_errors_and_implicit_imports(modules, implicit_imports);
+    }
+
+    #[test]
     fn test_catch_implicit_import_through_import_alias() {
         let __main__ = r#"
             import foo as f

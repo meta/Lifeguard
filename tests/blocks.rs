@@ -64,6 +64,7 @@ for x in f():  # E: imported-function-call
             "for x in f():  # E: imported-function-call\n    pass",
             "with f():  # E: imported-function-call\n    pass",
             "try:\n    f()  # E: imported-function-call\nfinally:\n    pass",
+            "try:\n    pass\nexcept f():  # E: imported-function-call\n    pass",
             "match f():  # E: imported-function-call\n    case _:\n        pass",
         ];
 
