@@ -120,6 +120,7 @@ pub(super) fn compute_mutated_params(
     functions: &AHashMap<ModuleName, ModuleName>,
     classes: &ClassTable,
     analysis_map: &AnalysisMap,
+    re_exports: &AHashMap<ModuleName, ModuleName>,
 ) -> AHashMap<ModuleName, AHashSet<ModuleName>> {
     // Compute a fixpoint over the call graph. The "seed" is the base set of functions that directly
     // mutate their parameters, and an "edge" is a transitive mutation from callee->caller (reversed
@@ -152,7 +153,7 @@ pub(super) fn compute_mutated_params(
                     }
                     // A call may bind to several callees (a constructor's
                     // __init__/__new__); resolve each owner's parameter names once.
-                    for (owner, arg_offset) in iter_callees(eff, eff.name, classes) {
+                    for (owner, arg_offset) in iter_callees(eff, classes, re_exports) {
                         let owner_param_names = functions
                             .get(&owner)
                             .and_then(|module| analysis_map.get(module))

@@ -385,6 +385,28 @@ Registry(REGISTRY)  # E: imported-var-argument
     }
 
     #[test]
+    fn test_assigned_alias_forwards_mutation() {
+        // `alias = mutate` is a callable alias, so forwarding a parameter into
+        // it must carry the mutation back to the forwarding function.
+        let implib = r#"
+def mutate(x):
+    x["key"] = 1
+
+alias = mutate
+
+def forward(x):
+    alias(x)
+"#;
+        let app = r#"
+from implib import forward
+from state import REGISTRY
+
+forward(REGISTRY)  # E: imported-var-argument
+"#;
+        check_all(vec![("implib", implib), ("app", app)]);
+    }
+
+    #[test]
     fn test_multihop_local_realias_import_mutates_param() {
         // `c` is the import alias, `d = c` re-aliases the import, and `e = d`
         // snapshots `d`'s binding, so `e` resolves to `setup.configure`.

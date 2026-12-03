@@ -56,22 +56,20 @@ fn method_receiver_offset(method: &ModuleName, classes: &ClassTable, bound: bool
 
 /// The definition a re-export or assigned alias stands for, or `name` when it
 /// is neither.
-pub(super) fn alias_target(
-    re_exports: &AHashMap<ModuleName, ModuleName>,
-    name: ModuleName,
-) -> ModuleName {
+fn alias_target(re_exports: &AHashMap<ModuleName, ModuleName>, name: ModuleName) -> ModuleName {
     re_exports.get(&name).copied().unwrap_or(name)
 }
 
-/// Yield each `(callee, arg_offset)` a call to `name` binds to: the function(s)
-/// whose parameters the call's explicit arguments map to, paired with the number
-/// of implicit leading parameters (the receiver) to skip. `name` is `eff.name`
-/// with any alias already resolved, so an alias of a class reaches its constructor.
+/// Yield each `(callee, arg_offset)` a call binds to: the function(s) whose
+/// parameters the call's explicit arguments map to, paired with the number of
+/// implicit leading parameters (the receiver) to skip. The call's name is
+/// resolved through `re_exports` first, so an alias of a class reaches its constructor.
 pub(super) fn iter_callees<'a>(
     eff: &'a Effect,
-    name: ModuleName,
     classes: &'a ClassTable,
+    re_exports: &AHashMap<ModuleName, ModuleName>,
 ) -> impl Iterator<Item = (ModuleName, usize)> + 'a {
+    let name = alias_target(re_exports, eff.name);
     let is_method = matches!(
         eff.kind,
         EffectKind::MethodCall | EffectKind::UnboundMethodCall | EffectKind::SuperMethodCall
@@ -129,13 +127,12 @@ impl ProjectInfo {
         }
     }
 
-    /// [`iter_callees`] for `eff` once its name is resolved through this
-    /// project's aliases, as callable dispatch resolves it.
+    /// [`iter_callees`] against this project's classes and aliases.
     pub(super) fn callees<'a>(
         &'a self,
         eff: &'a Effect,
     ) -> impl Iterator<Item = (ModuleName, usize)> + 'a {
-        iter_callees(eff, alias_target(&self.re_exports, eff.name), &self.classes)
+        iter_callees(eff, &self.classes, &self.re_exports)
     }
 
     pub(super) fn resolve_callable(&self, name: &ModuleName) -> Option<ModuleName> {

@@ -235,21 +235,25 @@ impl ProjectInfo {
         let class_bases = time("    Indexing class bases", || {
             classes.base_edges().into_iter().collect()
         });
-        let (((re_exports, unseen_re_exports), nested_functions), mutated_params) = rayon::join(
-            || {
-                time("    Getting re-exports + nested fns", || {
-                    rayon::join(
-                        || collect_re_exports(exports, &effect_table, &functions, &classes),
-                        || build_nested_functions_map(&analysis_map),
-                    )
-                })
-            },
-            || {
-                time("    Computing mutated params", || {
-                    compute_mutated_params(&effect_table, &functions, &classes, &analysis_map)
-                })
-            },
-        );
+        // `compute_mutated_params` resolves forwarding targets through the
+        // re-export/alias map, so it can no longer run alongside the pass that
+        // builds it.
+        let ((re_exports, unseen_re_exports), nested_functions) =
+            time("    Getting re-exports + nested fns", || {
+                rayon::join(
+                    || collect_re_exports(exports, &effect_table, &functions, &classes),
+                    || build_nested_functions_map(&analysis_map),
+                )
+            });
+        let mutated_params = time("    Computing mutated params", || {
+            compute_mutated_params(
+                &effect_table,
+                &functions,
+                &classes,
+                &analysis_map,
+                &re_exports,
+            )
+        });
         Self {
             analysis_map,
             effect_table,
