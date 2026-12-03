@@ -20,6 +20,7 @@ mod tests {
     use lifeguard::test_lib::assert_passing;
     use lifeguard::test_lib::assert_paths_agree_sharded;
     use lifeguard::test_lib::assert_paths_agree_sharded_with_options;
+    use lifeguard::test_lib::check_all;
     use lifeguard::test_lib::has_lazy_eligible_dep;
     use lifeguard::test_lib::run_analysis_on;
     use lifeguard::test_lib::run_incremental_analysis_on_groups;
@@ -32,6 +33,47 @@ mod tests {
             .output
             .load_imports_eagerly
             .contains(&ModuleName::from_str(module))
+    }
+
+    #[test]
+    fn aliased_base_runs_its_registration_hook() {
+        let modules = vec![
+            (
+                "registry",
+                "registered = []\nclass Base:\n    def __init_subclass__(cls): registered.append(cls)",
+            ),
+            (
+                "models",
+                "from registry import Base\nAlias = Base\nclass Row(Alias): pass  # E: unsafe-function-call",
+            ),
+        ];
+        check_all(modules.clone());
+        assert_paths_agree_sharded(&modules);
+    }
+
+    #[test]
+    fn named_and_stub_class_bases_remain_lazy() {
+        for model in [
+            "from facade import Outer, Protocol\nclass Row(Outer.Inner): pass\nclass P(Protocol): pass",
+            "from facade import Outer\nAlias = Outer\nclass Row(Alias.Inner): pass",
+            "import base\nnamespace = base\nclass Row(namespace.Outer.Inner): pass",
+        ] {
+            let modules = vec![
+                ("base", "class Outer:\n    class Inner: pass"),
+                (
+                    "facade",
+                    "from base import Outer\nfrom typing import Protocol",
+                ),
+                ("models", model),
+                ("consumer", "import models"),
+            ];
+            check_all(modules.clone());
+            assert_passing(
+                &run_lifeguard_analysis(&modules),
+                vec!["base", "facade", "models", "consumer"],
+            );
+            assert_paths_agree_sharded(&modules);
+        }
     }
 
     /// `class Sub(Base)` appends to `Base.__subclasses__()` with no user code to

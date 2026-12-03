@@ -17,7 +17,9 @@ use ruff_python_ast::name::Name;
 use ruff_text_size::Ranged;
 use ruff_text_size::TextRange;
 
+use crate::bindings::Alias;
 use crate::bindings::BindingsTable;
+use crate::bindings::Value;
 use crate::class::Class;
 use crate::class::ClassTable;
 use crate::class::Field;
@@ -373,6 +375,17 @@ impl<'a> ModuleInfo<'a> {
         let module_name = parsed_module.name;
         let (definitions, classes) = build_definitions_and_classes(parsed_module, config);
         let bindings = BindingsTable::new(&definitions, exports, import_graph, parsed_module);
+        let mut classes = classes.into_inner();
+        // Alias keys belong only to this module's lexical scopes, so bases outside its
+        // dotted namespace cannot match.
+        for base in classes.values_mut().flat_map(|class| &mut class.bases) {
+            if module_name.is_ancestor_of(base)
+                && let Some(target) = resolve_base_alias(*base, &bindings)
+            {
+                *base = target;
+            }
+        }
+        let classes = ClassTable::new(classes);
 
         Self {
             module_name,
@@ -416,6 +429,26 @@ impl<'a> ModuleInfo<'a> {
     pub fn is_reachable(&self, res: &ResolvedName) -> bool {
         res.is_import() || res.is_global() || self.definitions.eager_scopes.contains(&res.scope)
     }
+}
+
+/// `Alias.Inner` -> `pkg.Outer.Inner` when the longest aliased prefix of `base` is a
+/// module-level binding of `pkg.Outer`.
+fn resolve_base_alias(base: ModuleName, bindings: &BindingsTable) -> Option<ModuleName> {
+    std::iter::once((base, base.as_str().len()))
+        .chain(base.iter_parents())
+        .find_map(|(prefix, offset)| {
+            let (scope, name) = prefix.split_attr()?;
+            let Some(Alias::Global(
+                Value::Class(target) | Value::Module(target) | Value::Variable(target),
+            )) = bindings.resolve(&scope, &name)
+            else {
+                return None;
+            };
+            Some(match base.as_str().get(offset + 1..) {
+                Some(suffix) => target.append_str(suffix),
+                None => *target,
+            })
+        })
 }
 
 pub fn build_definitions_and_classes(
