@@ -16,11 +16,14 @@
 //! the map could not close. They stay private to this module so callers cannot
 //! resolve a `LibraryCache` in place while retaining its unresolved type.
 
+use std::iter;
+
 use pyrefly_python::module_name::ModuleName;
 use rayon::prelude::*;
 use ruff_text_size::TextRange;
 use tracing::debug;
 
+use crate::cache::artifact::CONSTRUCTOR_METHODS;
 #[cfg(test)]
 use crate::cache::artifact::CachedExports;
 use crate::cache::artifact::CachedModule;
@@ -299,33 +302,78 @@ impl<'a> ResolutionContext<'a> {
     }
 }
 
-/// The class a call to `receiver` returns, following re-export aliases until a
-/// recorded return type is found.
+/// Hops a re-export chain walk follows before giving up.
 ///
 /// Bounded rather than run to a fixpoint: a malformed cache could describe a
-/// re-export cycle, and this runs per candidate over every module in the build.
-/// A chain longer than the bound goes unresolved, which is what happened to
-/// every chain before aliases were followed at all.
+/// re-export cycle, and walks run per candidate over every module in the build.
+const MAX_REEXPORT_HOPS: usize = 8;
+
+/// `name`, then each re-export or alias it stands for in turn, ending at the
+/// definition or after [`MAX_REEXPORT_HOPS`] hops.
+fn reexport_chain<'a>(
+    name: ModuleName,
+    reexport_targets: &'a ReExportTargets,
+) -> impl Iterator<Item = ModuleName> + 'a {
+    iter::successors(Some(name), |current| {
+        let (module, attr) = current.split_attr()?;
+        let &(next_module, next_attr) = reexport_targets.get(&(module, attr.as_str()))?;
+        let next = next_module.append_str(next_attr);
+        (next != *current).then_some(next)
+    })
+    .take(MAX_REEXPORT_HOPS + 1)
+}
+
+/// The class a call to `receiver` returns, following re-export aliases until a
+/// recorded return type is found.
 fn resolve_return_class(
     receiver: ModuleName,
     return_classes: &AHashMap<ModuleName, ModuleName>,
-    reexport_targets: &AHashMap<(ModuleName, &str), (ModuleName, &str)>,
+    reexport_targets: &ReExportTargets,
 ) -> Option<ModuleName> {
-    const MAX_REEXPORT_HOPS: usize = 8;
-    let mut name = receiver;
-    for _ in 0..MAX_REEXPORT_HOPS {
-        if let Some(class) = return_classes.get(&name) {
-            return Some(*class);
-        }
-        let (module, attr) = name.split_attr()?;
-        let &(next_module, next_attr) = reexport_targets.get(&(module, attr.as_str()))?;
-        let next = next_module.append_str(next_attr);
-        if next == name {
-            return None;
-        }
-        name = next;
-    }
-    None
+    reexport_chain(receiver, reexport_targets).find_map(|name| return_classes.get(&name).copied())
+}
+
+/// Where the re-export or alias `name` is defined, when it is one.
+fn alias_definition(name: ModuleName, reexport_targets: &ReExportTargets) -> Option<ModuleName> {
+    reexport_chain(name, reexport_targets)
+        .last()
+        .filter(|definition| *definition != name)
+}
+
+/// Whether `class` has a constructor verdict, which marks it as a class.
+fn has_constructor_entry(
+    class: ModuleName,
+    func_safety: &AHashMap<ModuleName, AHashMap<String, FunctionSafetyInfo>>,
+) -> bool {
+    let Some((module, attr)) = class.split_attr() else {
+        return false;
+    };
+    func_safety.get(&module).is_some_and(|fns| {
+        CONSTRUCTOR_METHODS
+            .iter()
+            .any(|method| fns.contains_key(&format!("{attr}.{method}")))
+    })
+}
+
+/// Point a candidate that calls an alias of a class at the class. Propagation
+/// copies the class's entry to the alias but not its constructors, which are
+/// what the candidate's arguments reach.
+fn follow_candidate_aliases(
+    modules: &mut [CachedModule],
+    func_safety: &AHashMap<ModuleName, AHashMap<String, FunctionSafetyInfo>>,
+    reexport_targets: &ReExportTargets,
+) {
+    modules
+        .par_iter_mut()
+        .flat_map(|module| module.mutation_candidates.par_iter_mut())
+        .filter(|candidate| !has_constructor_entry(candidate.callee, func_safety))
+        .for_each(|candidate| {
+            if let Some(class) = alias_definition(candidate.callee, reexport_targets)
+                && has_constructor_entry(class, func_safety)
+            {
+                candidate.callee = class;
+            }
+        });
 }
 
 fn is_resolved_error_verified_safe(
@@ -857,6 +905,7 @@ impl LibraryCache {
             })
             .collect();
 
+        follow_candidate_aliases(&mut self.modules, &func_safety_by_module, &reexport_targets);
         let needed_unqualified = self.unqualified_error_names();
         let mut module_errors: AHashMap<ModuleName, Vec<(String, TextRange)>> = AHashMap::new();
         let outcome = resolve_program(
