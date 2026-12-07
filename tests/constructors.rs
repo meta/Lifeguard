@@ -288,4 +288,16 @@ class A(Base):
 "#;
         check(code);
     }
+
+    /// `TestCase.__init_subclass__` only resets two class attributes.
+    #[test]
+    fn test_test_case_subclass_stays_safe() {
+        let code = r#"
+from unittest.case import TestCase
+
+class MyTest(TestCase):
+    pass
+"#;
+        check(code);
+    }
 }

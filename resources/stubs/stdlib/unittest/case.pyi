@@ -279,7 +279,8 @@ class TestCase:
 
     if sys.version_info >= (3, 10):
         # Runtime has *args, **kwargs, but will error if any are supplied
-        def __init_subclass__(cls, *args: Never, **kwargs: Never) -> None: ...
+        def __init_subclass__(cls, *args: Never, **kwargs: Never) -> None:
+            no_effects()
 
     if sys.version_info >= (3, 14):
         def assertIsSubclass(self, cls: type, superclass: type | tuple[type, ...], msg: Any = None) -> None: ...
