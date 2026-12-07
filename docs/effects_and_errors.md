@@ -191,7 +191,7 @@ call-site handling for the returned wrapper's effects.
 Many effect kinds exist only for call graph traversal or state tracking:
 
 - `FunctionCall`, `ImportedFunctionCall`, `MethodCall`, `UnboundMethodCall`, `DecoratorCall`, `ImportedDecoratorCall` — checked through call resolution and body analysis; unresolved or unsafe callees can produce errors
-- `GlobalVarAssign`, `GlobalVarMutation` — only become errors in cross-module calls (`UnsafeIfImported`)
+- `GlobalVarAssign`, `GlobalVarMutation` — only become errors in cross-module calls (`UnsafeIfImported`); a `@classmethod`'s mutation of its first parameter also records `GlobalVarMutation`, since the call binds it to the class implicitly
 - `ParamMethodCall` — seeds parameter-mutation tracking; calls are flagged when imported (or, inside a function, module-level) arguments reach the affected parameters
 - `ClassVarAssign`, `SetAttr`, `SetSubscript` — tracked as effects but not directly converted to errors
 - `NoEffects`, `Mutation`, `Dunder` — stub-only markers, never directly become errors
