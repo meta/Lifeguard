@@ -2272,6 +2272,20 @@ impl<'a> SourceAnalyzer<'a> {
             range,
         );
         output.add_effect(*param_scope, eff);
+        // A classmethod's first parameter is the class it is called on, which outside a
+        // subclass is a global of this module: mutating it is unsafe from another module.
+        if let Some(class) = self.classmethod_receiver_class(param_scope, param_name) {
+            let eff = Effect::new(EffectKind::GlobalVarMutation, class, range);
+            output.add_effect(*param_scope, eff);
+        }
+    }
+
+    /// The class of `method` when it is a `@classmethod` and `param` its first parameter.
+    fn classmethod_receiver_class(&self, method: &ModuleName, param: &Name) -> Option<ModuleName> {
+        let (class, name) = method.split_attr()?;
+        let field = self.info.classes.lookup(&class)?.get_field(&name)?;
+        let first = self.info.definitions.param_names.get(method)?.first()?;
+        (field.kind == FieldKind::ClassMethod && first == param).then_some(class)
     }
 
     /// Whether `res` resolves to a class definition, directly or through a local alias chain.

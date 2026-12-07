@@ -15,6 +15,74 @@ mod tests {
     // and the imported arg triggers imported-var-argument.
     // -----------------------------------------------------------------------
 
+    /// A classmethod's `cls` is its class, a global of the defining module, so a store
+    /// through it from another module's call mutates that module.
+    #[test]
+    fn test_classmethod_store_through_cls_is_a_global_mutation() {
+        let registry = r#"
+class Registry:
+    _reg = {}
+
+    @classmethod
+    def register(cls, key, value):
+        cls._reg[key] = value
+
+    @classmethod
+    def mark(cls, value):
+        cls.last = value
+
+    @classmethod
+    def plugin(cls, fn):
+        cls._reg[fn.__name__] = fn
+        return fn
+
+    @classmethod
+    def lookup(cls, key):
+        return cls._reg.get(key)
+
+Registry.register("own", 0)
+"#;
+        let user = r#"
+import registry as reg
+from registry import Registry
+
+Registry.register("k", 1)  # E: unsafe-function-call
+Registry.mark(2)  # E: unsafe-function-call
+Registry.lookup("k")
+reg.Registry.register("k", 2)  # E: unsafe-function-call
+Registry().register("k", 3)  # E: unsafe-method-call
+
+@Registry.plugin  # E: unsafe-decorator-call
+def handler():
+    pass
+"#;
+        check_all(vec![("registry", registry), ("user", user)]);
+    }
+
+    #[test]
+    fn test_instance_and_static_method_parameter_stores_are_not_global_mutations() {
+        let holder = r#"
+class Holder:
+    def __init__(self):
+        self.items = {}
+
+    def add(self, key):
+        self.items[key] = 1
+
+    @staticmethod
+    def put(target, key):
+        target[key] = 1
+"#;
+        let user = r#"
+from holder import Holder
+
+h = Holder()
+h.add("k")
+Holder.put({}, "k")
+"#;
+        check_all(vec![("holder", holder), ("user", user)]);
+    }
+
     #[test]
     fn test_param_method_call_with_imported_arg() {
         let code = r#"
