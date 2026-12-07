@@ -12,6 +12,7 @@ mod tests {
     use lifeguard::test_lib::assert_passing;
     use lifeguard::test_lib::check;
     use lifeguard::test_lib::check_all;
+    use lifeguard::test_lib::check_effects;
     use lifeguard::test_lib::run_lifeguard_analysis;
 
     fn loads_imports_eagerly(result: &LifeGuardAnalysis, module: &str) -> bool {
@@ -416,5 +417,62 @@ mod tests {
             loads_imports_eagerly(&result, "test"),
             "accessing 'safe' modules via del is still unsafe"
         );
+    }
+
+    /// Code that walks, copies or patches the whole dict sees every module loaded
+    /// so far, not just one key.
+    #[test]
+    fn test_whole_dict_access_is_its_own_effect() {
+        let code = r#"
+import sys
+from unittest import mock
+
+def scan():
+    return sys.modules.items()  # E: sys-modules-dict-access
+
+def snapshot():
+    return dict(sys.modules)  # E: sys-modules-dict-access  # E: imported-var-argument
+
+def patched():
+    with mock.patch.dict("sys.modules", {}):  # E: sys-modules-dict-access  # E: imported-function-call
+        pass
+
+def iterate():
+    return [name for name in sys.modules]  # E: sys-modules-dict-access
+
+def loop():
+    for name in sys.modules:  # E: sys-modules-dict-access
+        pass
+
+def unpack():
+    return {**sys.modules}, [*sys.modules]  # E: sys-modules-dict-access
+
+def alias():
+    modules = sys.modules  # E: sys-modules-dict-access
+    return modules
+
+def hand_out():
+    return sys.modules  # E: sys-modules-dict-access
+
+def merge(cache):
+    cache |= sys.modules  # E: sys-modules-dict-access
+    return cache
+
+def generate():
+    yield sys.modules  # E: sys-modules-dict-access
+
+def delegate():
+    yield from sys.modules  # E: sys-modules-dict-access
+
+def pack():
+    return (sys.modules, 1), [sys.modules], {sys.modules}  # E: sys-modules-dict-access  # E: sys-modules-dict-access  # E: sys-modules-dict-access
+
+def lookup():
+    return sys.modules["json"]  # E: sys-modules-access
+
+def probe():
+    return sys.modules.get("json")  # E: sys-modules-access
+"#;
+        check_effects(code);
     }
 }

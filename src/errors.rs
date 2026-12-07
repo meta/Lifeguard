@@ -262,7 +262,9 @@ impl SafetyError {
             EffectKind::Raise => Some(ErrorKind::UnhandledException),
             EffectKind::CustomFinalizer => Some(ErrorKind::CustomFinalizer),
             EffectKind::ExecCall => Some(ErrorKind::ExecCall),
-            EffectKind::SysModulesAccess => Some(ErrorKind::SysModulesAccess),
+            EffectKind::SysModulesAccess | EffectKind::SysModulesDictAccess => {
+                Some(ErrorKind::SysModulesAccess)
+            }
             EffectKind::SubclassesAccess => Some(ErrorKind::SubclassesAccess),
             EffectKind::BuiltinsImportOverride => Some(ErrorKind::BuiltinsImportOverride),
             EffectKind::ChrootCall => Some(ErrorKind::ChrootCall),
@@ -430,6 +432,7 @@ mod tests {
             EffectKind::CustomFinalizer,
             EffectKind::ExecCall,
             EffectKind::SysModulesAccess,
+            EffectKind::SysModulesDictAccess,
             EffectKind::SubclassesAccess,
             EffectKind::BuiltinsImportOverride,
             EffectKind::ChrootCall,

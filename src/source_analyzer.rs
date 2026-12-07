@@ -317,6 +317,10 @@ fn sys_modules_key(e: &ExprSubscript) -> Option<ModuleName> {
 /// reordered past such a delete, and these keys are read from function bodies.
 const EXPECTED_IN_SYS_MODULES: &[&str] = &["__main__", "builtins", "sys"];
 
+const WHOLE_DICT_METHODS: &[&str] = &[
+    "items", "keys", "values", "copy", "clear", "__iter__", "__len__",
+];
+
 /// Classes whose instances hold per-thread state; `_thread._local` defines their
 /// `__setattr__`. A store on one reaches only the thread that makes it.
 const THREAD_LOCAL_CLASSES: &[&str] = &["threading.local", "_thread._local"];
@@ -651,7 +655,7 @@ impl<'a> SourceAnalyzer<'a> {
     /// Classify a single call argument as imported/module-global/forwarded/other
     fn classify_call_arg(&self, arg: &Expr, output: &mut ModuleEffects) -> ArgClass {
         if self.is_sys_modules_access(arg) {
-            self.add_sys_modules_access(arg.range(), output);
+            self.add_sys_modules_effect(EffectKind::SysModulesDictAccess, arg.range(), output);
         }
         let Some(res) = self.info.resolve(&self.cursor, arg) else {
             return ArgClass::Other;
@@ -748,10 +752,10 @@ impl<'a> SourceAnalyzer<'a> {
             return;
         };
 
-        if let Expr::Attribute(ExprAttribute { value, .. }) = func {
-            if self.check_sys_modules_access(value, func.range(), output) {
-                return;
-            }
+        if let Expr::Attribute(attr) = func
+            && self.check_sys_modules_method(attr, func.range(), output)
+        {
+            return;
         }
 
         let name = fname.as_str();
@@ -837,13 +841,13 @@ impl<'a> SourceAnalyzer<'a> {
             call_data = self.check_call_args(args, output);
         }
         if patches_sys_modules_by_name(func, args) {
-            self.add_sys_modules_access(range, output);
+            self.add_sys_modules_effect(EffectKind::SysModulesDictAccess, range, output);
         }
 
-        if let Expr::Attribute(ExprAttribute { value, .. }) = func {
-            if self.check_sys_modules_access(value, range, output) {
-                return;
-            }
+        if let Expr::Attribute(attr) = func
+            && self.check_sys_modules_method(attr, range, output)
+        {
+            return;
         }
 
         if let Some(fname) = self.super_call_method(func) {
@@ -1312,12 +1316,33 @@ impl<'a> SourceAnalyzer<'a> {
                 .contains(&key)
     }
 
-    fn add_sys_modules_access(&self, range: TextRange, output: &mut ModuleEffects) {
+    fn add_sys_modules_effect(
+        &self,
+        kind: EffectKind,
+        range: TextRange,
+        output: &mut ModuleEffects,
+    ) {
         let name = ModuleName::from_str("sys.modules");
-        self.add_effect(
-            Effect::new(EffectKind::SysModulesAccess, name, range),
-            output,
-        );
+        self.add_effect(Effect::new(kind, name, range), output);
+    }
+
+    /// `sys.modules.<method>(...)`; one that walks or clears every entry is a dict access.
+    fn check_sys_modules_method(
+        &self,
+        func: &ExprAttribute,
+        range: TextRange,
+        output: &mut ModuleEffects,
+    ) -> bool {
+        if !self.is_sys_modules_access(&func.value) {
+            return false;
+        }
+        let kind = if WHOLE_DICT_METHODS.contains(&func.attr.as_str()) {
+            EffectKind::SysModulesDictAccess
+        } else {
+            EffectKind::SysModulesAccess
+        };
+        self.add_sys_modules_effect(kind, range, output);
+        true
     }
 
     fn check_sys_modules_access(
@@ -1327,7 +1352,7 @@ impl<'a> SourceAnalyzer<'a> {
         output: &mut ModuleEffects,
     ) -> bool {
         if self.is_sys_modules_access(expr) {
-            self.add_sys_modules_access(range, output);
+            self.add_sys_modules_effect(EffectKind::SysModulesAccess, range, output);
             return true;
         }
         false
@@ -1354,7 +1379,7 @@ impl<'a> SourceAnalyzer<'a> {
     fn check_subscript(&self, e: &ExprSubscript, output: &mut ModuleEffects) {
         if self.is_sys_modules_access(&e.value) {
             if !self.sys_modules_read_likely_safe(e) {
-                self.add_sys_modules_access(e.range(), output);
+                self.add_sys_modules_effect(EffectKind::SysModulesAccess, e.range(), output);
             }
             return;
         }
@@ -1436,23 +1461,37 @@ impl<'a> SourceAnalyzer<'a> {
             Expr::Subscript(e) => self.check_subscript(e, output),
             Expr::Compare(e) => self.check_compare(e, output),
             Expr::Name(_) => self.check_name(x, output),
-            Expr::ListComp(e) => self.check_comprehension_targets(&e.generators, output),
-            Expr::SetComp(e) => self.check_comprehension_targets(&e.generators, output),
-            Expr::DictComp(e) => self.check_comprehension_targets(&e.generators, output),
-            Expr::Generator(e) => self.check_comprehension_targets(&e.generators, output),
+            Expr::ListComp(e) => self.check_comprehension(&e.generators, output),
+            Expr::SetComp(e) => self.check_comprehension(&e.generators, output),
+            Expr::DictComp(e) => self.check_comprehension(&e.generators, output),
+            Expr::Generator(e) => self.check_comprehension(&e.generators, output),
+            Expr::Dict(e) => {
+                for item in e.items.iter().filter(|item| item.key.is_none()) {
+                    self.check_sys_modules_dict(&item.value, output);
+                }
+            }
+            Expr::Starred(e) => self.check_sys_modules_dict(&e.value, output),
+            Expr::Named(e) => self.check_sys_modules_dict(&e.value, output),
+            Expr::Yield(e) => {
+                if let Some(value) = &e.value {
+                    self.check_sys_modules_dict(value, output);
+                }
+            }
+            Expr::YieldFrom(e) => self.check_sys_modules_dict(&e.value, output),
+            Expr::Tuple(e) => self.check_sys_modules_elements(&e.elts, output),
+            Expr::List(e) => self.check_sys_modules_elements(&e.elts, output),
+            Expr::Set(e) => self.check_sys_modules_elements(&e.elts, output),
             _ => (),
         }
         x.recurse(&mut |c| self.expr(c, output));
     }
 
-    /// The expression visitor skips comprehension targets, so their stores are checked here.
-    fn check_comprehension_targets(
-        &self,
-        generators: &[Comprehension],
-        output: &mut ModuleEffects,
-    ) {
+    /// The expression visitor skips comprehension targets, so their stores are checked here,
+    /// along with an iterable that hands out the whole `sys.modules` dict.
+    fn check_comprehension(&self, generators: &[Comprehension], output: &mut ModuleEffects) {
         for generator in generators {
             self.check_comprehension_target(&generator.target, output);
+            self.check_sys_modules_dict(&generator.iter, output);
         }
     }
 
@@ -1474,6 +1513,21 @@ impl<'a> SourceAnalyzer<'a> {
                 self.check_assign_target(target, output);
                 self.check_target_operands(target, output);
             }
+        }
+    }
+
+    /// `sys.modules` itself as a value: iterated, unpacked or bound to a name, it hands
+    /// out every entry rather than one key.
+    fn check_sys_modules_dict(&self, value: &Expr, output: &mut ModuleEffects) {
+        if self.is_sys_modules_access(value) {
+            self.add_sys_modules_effect(EffectKind::SysModulesDictAccess, value.range(), output);
+        }
+    }
+
+    /// A collection literal holding the dict hands it on, like binding it.
+    fn check_sys_modules_elements(&self, elts: &[Expr], output: &mut ModuleEffects) {
+        for elt in elts {
+            self.check_sys_modules_dict(elt, output);
         }
     }
 
@@ -1585,6 +1639,7 @@ impl<'a> SourceAnalyzer<'a> {
     }
 
     fn assign(&self, x: &StmtAssign, output: &mut ModuleEffects) {
+        self.check_sys_modules_dict(&x.value, output);
         for target in &x.targets {
             // if the value is an import_module call don't treat it as a regular assign
             if !self.check_assign_to_import_module(target, &x.value, output) {
@@ -1608,8 +1663,9 @@ impl<'a> SourceAnalyzer<'a> {
         // checking for corner cases like `x: T[S]` triggering a custom `__getitem__` runs a higher
         // risk of false positives with low chance of actual benefits.
         // Without a value, only the target's operands are evaluated; nothing is stored.
-        if x.value.is_some() {
+        if let Some(value) = &x.value {
             self.check_assign_target(&x.target, output);
+            self.check_sys_modules_dict(value, output);
         }
         self.check_target_operands(&x.target, output);
         if let Some(val) = &x.value {
@@ -1626,6 +1682,7 @@ impl<'a> SourceAnalyzer<'a> {
         self.check_assign_target(&x.target, output);
         self.check_target_operands(&x.target, output);
         self.expr(&x.value, output);
+        self.check_sys_modules_dict(&x.value, output);
     }
 
     fn delete(&self, x: &StmtDelete, output: &mut ModuleEffects) {
@@ -1888,6 +1945,7 @@ impl<'a> SourceAnalyzer<'a> {
         self.check_assign_target(&x.target, output);
         self.check_target_operands(&x.target, output);
         self.expr(&x.iter, output);
+        self.check_sys_modules_dict(&x.iter, output);
     }
 
     fn with(&mut self, x: &StmtWith, output: &mut ModuleEffects) {
@@ -2131,6 +2189,7 @@ impl<'a> SourceAnalyzer<'a> {
             Stmt::Return(e) => {
                 if let Some(value) = &e.value {
                     self.expr(value, output);
+                    self.check_sys_modules_dict(value, output);
                 }
             }
             Stmt::ClassDef(c) => self.class_def(c, output),

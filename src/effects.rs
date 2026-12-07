@@ -89,6 +89,8 @@ pub enum EffectKind {
     ExecCall,
     // Accessing `sys.modules`.
     SysModulesAccess,
+    // Iterating, copying, patching or passing on the whole of `sys.modules`.
+    SysModulesDictAccess,
     // Calling `__subclasses__()`.
     SubclassesAccess,
     // Replacing or deleting `builtins.__import__`.

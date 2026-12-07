@@ -54,7 +54,7 @@ mod tests {
     fn test_sys_modules_assignment_module_scope() {
         let code = r#"
             import sys
-            x = sys.modules
+            x = sys.modules # E: sys-modules-access
             x["bop"] = "pop" # E: imported-module-assignment
         "#;
         check(code);
