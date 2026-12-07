@@ -18,6 +18,7 @@ use ruff_python_ast::Stmt;
 
 use super::SourceAnalyzer;
 use super::string_literal_module;
+use crate::hasher::AHashSet;
 use crate::module_effects::ModuleEffects;
 use crate::traits::ExprExt;
 use crate::traits::ModuleNameExt;
@@ -129,7 +130,7 @@ impl SourceAnalyzer<'_> {
         // The window's own expressions run before it opens; only what it encloses runs inside.
         // Inside a window `visit` already reaches every nested statement's expressions.
         if in_window {
-            x.visit(&mut |e: &Expr| self.record_window_names(e, output));
+            self.record_statement_names(x, &mut output.patch_window_imports);
             return;
         }
         let opens = match x {
@@ -166,7 +167,13 @@ impl SourceAnalyzer<'_> {
             .any(|import| PATCHER_PACKAGES.contains(&import.first_component().as_str()))
     }
 
-    fn record_window_names(&self, x: &Expr, output: &mut ModuleEffects) {
+    /// The modules `x` and every statement nested in it read through module-level imports.
+    fn record_statement_names(&self, x: &Stmt, imports: &mut AHashSet<ModuleName>) {
+        // `visit` reaches the expressions of every nested statement.
+        x.visit(&mut |e: &Expr| self.record_window_names(e, imports));
+    }
+
+    fn record_window_names(&self, x: &Expr, imports: &mut AHashSet<ModuleName>) {
         if let Expr::Name(_) = x
             && let Some(res) = self.info.resolve(&self.cursor, x)
             && res.is_import()
@@ -178,13 +185,13 @@ impl SourceAnalyzer<'_> {
             let is_module = |m: &ModuleName| {
                 self.import_graph.contains(m) || self.import_graph.has_missing_import(&module, m)
             };
-            output.patch_window_imports.extend(
+            imports.extend(
                 res.import_parent()
                     .into_iter()
                     .chain(res.imported_target())
                     .filter(is_module),
             );
         }
-        x.recurse(&mut |c| self.record_window_names(c, output));
+        x.recurse(&mut |c| self.record_window_names(c, imports));
     }
 }
