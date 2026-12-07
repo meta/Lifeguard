@@ -518,6 +518,10 @@ mod tests {
         );
     }
 
+    fn read_u64(bytes: &[u8], at: usize) -> u64 {
+        u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"))
+    }
+
     #[test]
     fn test_cache_read_rejects_corrupt_bytes() {
         let cache = LibraryCache {
@@ -531,14 +535,32 @@ mod tests {
             .expect("cache write should succeed");
         let bytes = std::fs::read(&path).expect("reading cache bytes should succeed");
 
-        // A wrong-format file (bad magic header) is rejected with a clear error.
-        let mut wrong_magic = bytes.clone();
-        wrong_magic[0] ^= 0xFF;
-        std::fs::write(&path, &wrong_magic).expect("writing should succeed");
+        // A corrupt header length is rejected rather than over-allocating.
+        let mut wrong_length = bytes.clone();
+        wrong_length[0] ^= 0xFF;
+        std::fs::write(&path, &wrong_length).expect("writing should succeed");
         assert!(
             LibraryCache::read_from_file(&path).is_err(),
-            "a file with the wrong magic header should fail to read"
+            "a file with a corrupt header length should fail to read"
         );
+
+        // A section holding more than its encoding, which a reader of another
+        // layout would leave behind, is rejected: the header, then the module.
+        let header_len = read_u64(&bytes, 0) as usize;
+        let header_end = 8 + header_len;
+        let module_len_at = header_end + 8;
+        let module_end = module_len_at + 8 + read_u64(&bytes, module_len_at) as usize;
+        for (len_at, end) in [(0, header_end), (module_len_at, module_end)] {
+            let mut padded = bytes.clone();
+            let len = read_u64(&padded, len_at) + 1;
+            padded[len_at..len_at + 8].copy_from_slice(&len.to_le_bytes());
+            padded.insert(end, 0);
+            std::fs::write(&path, &padded).expect("writing should succeed");
+            assert!(
+                LibraryCache::read_from_file(&path).is_err(),
+                "a section with bytes past its encoding (length at {len_at}) should fail to read"
+            );
+        }
 
         // A truncated cache is rejected rather than silently decoded or panicking.
         std::fs::write(&path, &bytes[..bytes.len() - 1]).expect("truncating should succeed");

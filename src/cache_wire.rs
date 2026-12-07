@@ -433,7 +433,7 @@ pub(crate) fn read(path: &Path) -> Result<LibraryCache> {
         header_end <= bytes.len(),
         "truncated Lifeguard cache header"
     );
-    let header: WireHeader = postcard::from_bytes(&bytes[offset..header_end])?;
+    let header: WireHeader = decode_exact(&bytes[offset..header_end])?;
     offset = header_end;
 
     let module_count = read_len(&bytes, &mut offset)?;
@@ -459,7 +459,7 @@ pub(crate) fn read(path: &Path) -> Result<LibraryCache> {
     let modules = blobs
         .par_iter()
         .map(|blob| {
-            let wire: WireModule = postcard::from_bytes(blob)?;
+            let wire: WireModule = decode_exact(blob)?;
             wire.decode(&header.names)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -533,6 +533,18 @@ pub(crate) fn read(path: &Path) -> Result<LibraryCache> {
         package_definitions,
         ..Default::default()
     })
+}
+
+/// Decode a length-delimited section, which has to hold exactly one value:
+/// `postcard::from_bytes` would ignore what a reader of another layout left over.
+fn decode_exact<'a, T: Deserialize<'a>>(bytes: &'a [u8]) -> Result<T> {
+    let (value, rest) = postcard::take_from_bytes(bytes)?;
+    ensure!(
+        rest.is_empty(),
+        "{} bytes past the end of a Lifeguard cache section",
+        rest.len()
+    );
+    Ok(value)
 }
 
 fn write_len(writer: &mut impl Write, len: usize) -> Result<()> {
