@@ -15,7 +15,7 @@ from pathlib import Path
 from .merge_overload_effects import merge_overload_effects
 
 
-def get_stubs_dir():
+def get_stubs_dir() -> Path:
     # Get the stubs directory path from command line or use default relative path
     if len(sys.argv) > 1:
         stubs_dir = Path(sys.argv[1])
@@ -36,7 +36,7 @@ def get_stubs_dir():
     return stubs_dir
 
 
-def main():
+def main() -> None:
     stubs_dir = get_stubs_dir()
     pyi_files = list(stubs_dir.rglob("*.pyi"))
 

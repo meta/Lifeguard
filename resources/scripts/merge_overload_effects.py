@@ -300,7 +300,7 @@ def merge_overload_effects(content: str) -> str:
         raise
 
 
-def main():
+def main() -> None:
     import sys
 
     if len(sys.argv) < 2:

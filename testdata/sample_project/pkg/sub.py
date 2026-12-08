@@ -6,5 +6,5 @@
 # pyre-unsafe
 
 
-def helper():
+def helper() -> int:
     return 1

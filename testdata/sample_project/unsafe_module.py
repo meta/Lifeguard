@@ -9,5 +9,5 @@ import os
 result = os.path.join("a", "b")
 
 
-def helper():
+def helper() -> str:
     return result

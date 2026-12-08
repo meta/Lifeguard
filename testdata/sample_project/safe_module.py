@@ -4,7 +4,7 @@
 # LICENSE file in the root directory of this source tree.
 
 # pyre-unsafe
-def greet(name):
+def greet(name: str) -> str:
     return f"Hello, {name}"
 
 

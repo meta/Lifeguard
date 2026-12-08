@@ -13,7 +13,7 @@ debug_value = Config.DEBUG
 result = sub.helper()
 
 
-def main():
+def main() -> None:
     print(greet("world"))
 
 

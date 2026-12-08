@@ -5,9 +5,9 @@
 
 # pyre-unsafe
 class Resource:
-    def __init__(self):
+    def __init__(self) -> None:
         self.handle = None
 
-    def __del__(self):
+    def __del__(self) -> None:
         if self.handle:
             self.handle.close()
