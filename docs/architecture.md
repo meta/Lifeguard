@@ -110,7 +110,7 @@ it means carrying guard-derived edges in the cache for the reduce to drop.
 - `project/safety.rs` - Eager-scope diagnostics and whole-program resolution
 - `project/state.rs` - Concurrent records and updates; `into_parts` returns owned module/callable maps without fact lookup or final projection
 - `module_info.rs` - Combined DefinitionTable + ClassTable construction (single AST pass optimization)
-- `mro.rs` - C3 linearization, so an inherited method resolves to the same definition CPython would pick
+- `mro.rs` - C3 linearization, so an inherited method resolves to the same definition CPython would pick; bases and metaclasses named through a re-export (`class L(pkg.Base)`) are first renamed to the class they re-export, in `project/builder.rs` and in the reduce
 
 **Pipeline orchestration**:
 - `runner.rs` - Shared pipeline orchestration used by the analysis subcommands
