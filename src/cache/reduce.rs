@@ -274,6 +274,29 @@ fn resolve_and_add_import_edge(
     Some(resolved)
 }
 
+/// Where `name` is defined: the end of its re-export chain, or `name` itself.
+/// Stops at a cycle, which a malformed cache could describe.
+fn resolve_reexported_name(
+    name: ModuleName,
+    module_names: &AHashSet<ModuleName>,
+    reexport_targets: &ReExportTargets<'_>,
+) -> ModuleName {
+    let mut current = name;
+    let mut seen = AHashSet::new();
+    while seen.insert(current) {
+        let Some((module, local)) =
+            enclosing_module(current.as_str(), |m| module_names.contains(m))
+        else {
+            break;
+        };
+        let Some((target, attr)) = reexport_targets.get(&(module, local)) else {
+            break;
+        };
+        current = target.append_str(attr);
+    }
+    current
+}
+
 /// The merged facts a resolver is built from, threaded together so the two
 /// `finalize_resolution` builds differ only in the module set they answer for.
 struct ResolutionContext<'a> {
@@ -759,6 +782,7 @@ impl LibraryCache {
         &mut self,
         class_bases: &AHashMap<ModuleName, Vec<ModuleName>>,
         unknown_class_creations: Vec<Vec<SafetyError>>,
+        definition_of: impl Fn(ModuleName) -> ModuleName,
     ) {
         let mut walked = WalkedBases::default();
         let mut walker_imports: AHashMap<ModuleName, AHashSet<ModuleName>> = AHashMap::default();
@@ -769,6 +793,7 @@ impl LibraryCache {
                 walker_imports.insert(module.name, module.imports.clone());
             }
         }
+        let walked = walked.rename_bases(definition_of);
         self.modules
             .par_iter_mut()
             .zip(unknown_class_creations)
@@ -828,6 +853,19 @@ impl LibraryCache {
                 )
             })
             .collect();
+        // A base or metaclass this library named through another library's
+        // re-export: the map could not follow it.
+        let definition_of =
+            |name: ModuleName| resolve_reexported_name(name, &module_names, &reexport_targets);
+        for bases in class_bases.values_mut() {
+            for base in bases.iter_mut() {
+                *base = definition_of(*base);
+            }
+        }
+        for metaclass in class_metaclasses.values_mut() {
+            *metaclass = definition_of(*metaclass);
+        }
+
         let unknown_class_creations = self.unknown_class_creations(
             &class_bases,
             &reexport_targets,
@@ -945,7 +983,9 @@ impl LibraryCache {
             reexport_targets: &reexport_targets,
         };
         self.apply_class_creations(&ctx, &class_metaclasses);
-        self.apply_subclass_registrations(&class_bases, unknown_class_creations);
+        self.apply_subclass_registrations(&class_bases, unknown_class_creations, |base| {
+            resolve_reexported_name(base, &module_names, &reexport_targets)
+        });
         self.finalize_resolution(&ctx, &outcome);
         self.resolve_property_candidates(&ctx, &exports.return_types, &outcome, &class_properties);
         drop(reexport_targets);

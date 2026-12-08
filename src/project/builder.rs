@@ -229,11 +229,8 @@ impl ProjectInfo {
                 || merge_all_functions_and_methods(&analysis_map),
             )
         });
-        let classes = time("    Merging all classes", || {
+        let mut classes = time("    Merging all classes", || {
             merge_all_classes(&mut analysis_map)
-        });
-        let class_bases = time("    Indexing class bases", || {
-            classes.base_edges().into_iter().collect()
         });
         // `compute_mutated_params` resolves forwarding targets through the
         // re-export/alias map, so it can no longer run alongside the pass that
@@ -253,6 +250,15 @@ impl ProjectInfo {
                 &analysis_map,
                 &re_exports,
             )
+        });
+        // `class C(pkg.Base)` names the re-export; dispatch needs the class it names.
+        if !re_exports.is_empty() {
+            time("    Renaming re-exported bases", || {
+                classes.rename_supers(|name| re_exports.get(&name).copied().unwrap_or(name))
+            });
+        }
+        let class_bases = time("    Indexing class bases", || {
+            classes.base_edges().into_iter().collect()
         });
         Self {
             analysis_map,

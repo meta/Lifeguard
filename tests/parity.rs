@@ -711,6 +711,32 @@ mod tests {
         ]);
     }
 
+    /// The re-exporting package sits in another shard from the subclass.
+    #[test]
+    fn reexported_base_agrees_across_a_shard_boundary() {
+        let reg = "items = []";
+        let pkg = "from pkg.impl import Base  # noqa: F401";
+        let impl_ = r#"
+            import reg
+
+            class Base:
+                def __init_subclass__(cls):
+                    reg.items.append(cls)
+        "#;
+        let leaf = r#"
+            import pkg
+
+            class Leaf(pkg.Base):
+                pass
+        "#;
+        assert_paths_agree_sharded(&[
+            ("reg", reg),
+            ("pkg", pkg),
+            ("pkg.impl", impl_),
+            ("leaf", leaf),
+        ]);
+    }
+
     /// The other half of the property case: a getter that touches nothing shared
     /// is safe, and reading it must stay safe on both paths. Without this, a
     /// discharge that emitted an error for every recorded access -- rather than

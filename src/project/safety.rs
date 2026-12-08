@@ -67,6 +67,8 @@ impl ProjectInfo {
             .map(|(_, _, (imported, _))| imported.module)
             .filter(|module| !self.analysis_map.contains_key(module))
             .collect();
+        let walked =
+            walked.rename_bases(|base| self.re_exports.get(&base).copied().unwrap_or(base));
         safety_map.par_iter_mut().for_each(|mut entry| {
             let module = *entry.key();
             let SafetyResult::Ok(safety) = entry.value_mut() else {

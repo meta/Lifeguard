@@ -289,6 +289,52 @@ class A(Base):
         check(code);
     }
 
+    /// A base or metaclass named through a package re-export is the class it
+    /// re-exports.
+    #[test]
+    fn test_class_creation_through_a_reexported_base() {
+        let pkg = r#"
+from pkg.impl import Base, Meta  # noqa: F401
+"#;
+        let impl_ = r#"
+import foo
+
+class Base:
+    def __init_subclass__(cls):
+        foo.registry = cls
+
+class Meta(type):
+    def __init__(cls, name, bases, attrs):
+        foo.registry = cls
+"#;
+        let leaf = r#"
+import pkg
+from pkg import Base, Meta
+
+class ByAttribute(pkg.Base):  # E: unsafe-function-call
+    pass
+
+class ByName(Base):  # E: unsafe-function-call
+    pass
+
+class ByMetaclass(metaclass=Meta):  # E: unsafe-function-call
+    pass
+"#;
+        check_all(vec![("pkg", pkg), ("pkg.impl", impl_), ("leaf", leaf)]);
+    }
+
+    /// `unittest` re-exports `TestCase` from `unittest.case`, so its hook is reached too.
+    #[test]
+    fn test_unittest_test_case_subclass_stays_safe() {
+        let code = r#"
+import unittest
+
+class MyTest(unittest.TestCase):
+    pass
+"#;
+        check(code);
+    }
+
     /// `TestCase.__init_subclass__` only resets two class attributes.
     #[test]
     fn test_test_case_subclass_stays_safe() {

@@ -180,6 +180,19 @@ impl WalkedBases {
         self.0.is_empty()
     }
 
+    /// Rename each walked base to `definition_of(base)`, as class bases are renamed, so
+    /// a walk of `pkg.Base` matches a subclass of the class it re-exports.
+    pub(crate) fn rename_bases(self, definition_of: impl Fn(ModuleName) -> ModuleName) -> Self {
+        let mut renamed: AHashMap<ModuleName, AHashSet<ModuleName>> = AHashMap::default();
+        for (base, walkers) in self.0 {
+            renamed
+                .entry(definition_of(base))
+                .or_default()
+                .extend(walkers);
+        }
+        Self(renamed)
+    }
+
     /// An error for each of `module`'s candidates inheriting from a base walked by a module
     /// that neither is nor `imports` it; a walker's own imports are already eager.
     pub(crate) fn registration_errors<'a>(

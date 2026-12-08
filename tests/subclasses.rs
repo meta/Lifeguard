@@ -454,4 +454,37 @@ mod tests {
         };
         assert_paths_agree_sharded_with_options(&modules, &options);
     }
+
+    /// The walker and the subclass both name the base through its package's
+    /// re-export.
+    #[test]
+    fn test_walk_of_a_reexported_base_registers_its_subclasses() {
+        let pkg = "from pkg.impl import Base  # noqa: F401";
+        let impl_ = "class Base: pass";
+        let walker = r#"
+            import pkg
+
+            def names():
+                return [c.__name__ for c in pkg.Base.__subclasses__()]
+        "#;
+        let plugin = r#"
+            import pkg
+
+            class Plugin(pkg.Base): pass
+        "#;
+        let entry = "import plugin  # noqa: F401";
+        let modules = vec![
+            ("pkg", pkg),
+            ("pkg.impl", impl_),
+            ("walker", walker),
+            ("plugin", plugin),
+            ("entry", entry),
+        ];
+        assert!(has_lazy_eligible_dep(
+            &run_lifeguard_analysis(&modules),
+            "entry",
+            "plugin"
+        ));
+        assert_paths_agree_sharded(&modules);
+    }
 }

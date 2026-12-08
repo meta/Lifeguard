@@ -126,6 +126,19 @@ impl ClassTable {
             .map(|(name, class)| (*name, class.bases.clone()))
     }
 
+    /// Rename each base and metaclass to `definition_of(name)`, e.g. a package re-export
+    /// to the class it re-exports.
+    pub(crate) fn rename_supers(&mut self, definition_of: impl Fn(ModuleName) -> ModuleName) {
+        for class in self.table.values_mut() {
+            for base in &mut class.bases {
+                *base = definition_of(*base);
+            }
+            if let Some(metaclass) = &mut class.metaclass {
+                *metaclass = definition_of(*metaclass);
+            }
+        }
+    }
+
     /// Class FQN -> its declared metaclass FQN, for classes that declare one.
     pub fn metaclass_edges(&self) -> Vec<(ModuleName, ModuleName)> {
         self.table
