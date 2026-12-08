@@ -3,12 +3,26 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
+"""Install a PEP 810 import filter from Lifeguard's analysis JSON.
+
+Call ``initialize(path)`` before importing the application and starting threads.
+Only subsequent imports can be deferred. Regenerate the analysis when the program
+or its dependencies change; see ``docs/runtime_integration.md`` for filter rules.
+"""
+
 from __future__ import annotations
 
 import os
 import sys
 import threading
-from typing import TypeGuard
+from collections.abc import Callable
+from typing import Literal, TypeGuard
+
+__all__ = ["initialize"]
+
+MIN_PYTHON: tuple[int, int] = (3, 15)
+DISABLE_ENV_VAR: str = "LIFEGUARD_DISABLE_LAZY_IMPORTS"
+_INITIALIZE_LOCK = threading.Lock()
 
 
 def _is_initialized(name: str) -> bool:
@@ -157,6 +171,80 @@ def _warn(message: str, exc: Exception | None = None) -> None:
         print(f"lifeguard: {message}{detail}", file=sys.stderr)
     except Exception:
         pass
+
+
+def _parse_mode(mode: str) -> Literal["all", "normal"]:
+    if mode == "all":
+        return "all"
+    if mode == "normal":
+        return "normal"
+    raise ValueError("mode must be 'all' or 'normal'")
+
+
+def _install_filter(
+    filt: _LifeguardFilter,
+    mode: Literal["all", "normal"],
+    previous_filter: Callable[..., bool] | None,
+) -> list[tuple[str, Exception]]:
+    """Install under the configuration lock; return diagnostics for later reporting."""
+    previous_mode = sys.get_lazy_imports()
+    try:
+        # The filter must precede the mode switch so no import is unchecked.
+        sys.set_lazy_imports_filter(filt)
+        sys.set_lazy_imports(mode)
+    except Exception as exc:
+        failures = [("lazy imports not enabled", exc)]
+        try:
+            sys.set_lazy_imports(previous_mode)
+        except Exception as restore_error:
+            failures.append(
+                ("could not restore previous lazy-import mode", restore_error)
+            )
+        try:
+            sys.set_lazy_imports_filter(previous_filter)
+        except Exception as restore_error:
+            failures.append(
+                ("could not restore previous lazy-import filter", restore_error)
+            )
+        return failures
+    return []
+
+
+def initialize(path: str | os.PathLike[str], *, mode: str = "all") -> bool:
+    """Install Lifeguard's filter and the requested lazy-import mode.
+
+    ``"all"`` permits implicit lazy imports; ``"normal"`` respects explicit lazy
+    syntax and ``__lazy_modules__`` opt-ins without globally enabling deferral.
+    Returns True on installation, False on unsupported Python or any failure.
+
+    Failures are reported to stderr on a best-effort basis. A failed installation
+    attempts to restore both previous settings and reports restoration failures.
+    ``LIFEGUARD_DISABLE_LAZY_IMPORTS=1`` silently leaves configuration untouched.
+
+    Configure at startup, before application imports and threads. Calls here are
+    serialized, but direct calls to the sys configuration APIs are not coordinated.
+    """
+    if os.environ.get(DISABLE_ENV_VAR) == "1":
+        return False
+    if sys.version_info < MIN_PYTHON:
+        _warn("lazy imports not enabled: need Python 3.15 or newer")
+        return False
+    try:
+        requested_mode = _parse_mode(mode)
+        eager, load_imports_eagerly, analyzed = _load_analysis(path)
+        filt = _LifeguardFilter(eager, load_imports_eagerly, analyzed)
+        with _INITIALIZE_LOCK:
+            # Keep the displaced callback alive in this frame until after unlocking.
+            previous_filter = sys.get_lazy_imports_filter()
+            failures = _install_filter(filt, requested_mode, previous_filter)
+    except Exception as exc:
+        _warn("lazy imports not enabled", exc)
+        return False
+
+    # stderr can be user code that re-enters initialize(); release the lock first.
+    for message, exc in failures:
+        _warn(message, exc)
+    return not failures
 
 
 def __getattr__(name: str) -> str:

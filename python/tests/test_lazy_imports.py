@@ -6,15 +6,30 @@
 from __future__ import annotations
 
 import io
+import json
+import os
 import sys
+import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from lifeguard_lazy_imports import _EagerImports, _LifeguardFilter
+from lifeguard_lazy_imports import (
+    _EagerImports,
+    _LifeguardFilter,
+    DISABLE_ENV_VAR,
+    initialize,
+)
+
+# PEP 810 landed the hooks in 3.15 and the BUCK target pins py_version to match,
+# so this only bites a standalone run on an older interpreter.
+lazy_imports_supported = unittest.skipUnless(
+    sys.version_info >= (3, 15), "requires Python 3.15 (PEP 810 lazy imports)"
+)
 
 
 def loaded_module() -> SimpleNamespace:
@@ -23,6 +38,18 @@ def loaded_module() -> SimpleNamespace:
 
 def initializing_module() -> SimpleNamespace:
     return SimpleNamespace(__spec__=SimpleNamespace(_initializing=True))
+
+
+class AnalysisFileTest(unittest.TestCase):
+    """Base for the tests that need an analysis file on disk."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+    def write_analysis(self, analysis: object) -> str:
+        path = self.tmp / "analysis.json"
+        path.write_text(json.dumps(analysis))
+        return str(path)
 
 
 class EagerImportsTest(unittest.TestCase):
@@ -222,10 +249,12 @@ class FilterTest(unittest.TestCase):
 
     def test_concurrent_failures_report_once(self) -> None:
         barrier = threading.Barrier(4)
+        arrivals = []
 
         class Exploding(_EagerImports):
             def __contains__(self, name: str) -> bool:
                 barrier.wait(timeout=5)
+                arrivals.append(True)
                 raise RuntimeError("boom")
 
         filt = _LifeguardFilter(Exploding({}), frozenset())
@@ -235,6 +264,7 @@ class FilterTest(unittest.TestCase):
             self.assertEqual(
                 [future.result(timeout=5) for future in futures], [False] * 4
             )
+        self.assertEqual(len(arrivals), 4, "all workers must cross the barrier")
         self.assertEqual(stderr.getvalue().count("lifeguard: filter failed"), 1)
 
     def test_from_import_waits_for_each_dependency(self) -> None:
@@ -260,3 +290,112 @@ class FilterTest(unittest.TestCase):
     def test_wildcard_import_is_eager(self) -> None:
         filt = self.make_filter({"pkg": [], "pkg.*": []})
         self.assertFalse(filt("importer", "pkg", ("*",)))
+
+
+@lazy_imports_supported
+class InitializeTest(AnalysisFileTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.addCleanup(sys.set_lazy_imports_filter, sys.get_lazy_imports_filter())
+        self.addCleanup(sys.set_lazy_imports, sys.get_lazy_imports())
+        sys.set_lazy_imports("normal")
+        sys.set_lazy_imports_filter(None)
+        self.enterContext(mock.patch.dict(os.environ))
+        os.environ.pop(DISABLE_ENV_VAR, None)
+
+    def initialize_capturing_stderr(self, path: str) -> tuple[bool, str]:
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            enabled = initialize(path)
+        return enabled, stderr.getvalue()
+
+    def test_missing_file_reports_and_stays_disabled(self) -> None:
+        enabled, stderr = self.initialize_capturing_stderr(
+            str(self.tmp / "absent.json")
+        )
+        self.assertFalse(enabled)
+        self.assertIn("lifeguard: lazy imports not enabled", stderr)
+        self.assertEqual(sys.get_lazy_imports(), "normal")
+
+    def test_a_failure_keeps_a_filter_someone_else_installed(self) -> None:
+        def prior_filter(
+            importing_module: str | None,
+            imported_module: str,
+            fromlist: tuple[str, ...] | None,
+        ) -> bool:
+            return True
+
+        mode = sys.get_lazy_imports()
+        self.addCleanup(sys.set_lazy_imports_filter, sys.get_lazy_imports_filter())
+        sys.set_lazy_imports_filter(prior_filter)
+
+        enabled, _ = self.initialize_capturing_stderr(str(self.tmp / "absent.json"))
+        self.assertFalse(enabled)
+        self.assertIs(sys.get_lazy_imports_filter(), prior_filter)
+        self.assertEqual(sys.get_lazy_imports(), mode)
+
+    def test_analysis_without_lazy_eligible_reports(self) -> None:
+        enabled, stderr = self.initialize_capturing_stderr(
+            self.write_analysis({"LOAD_IMPORTS_EAGERLY": []})
+        )
+        self.assertFalse(enabled)
+        self.assertIn("LAZY_ELIGIBLE", stderr)
+
+    def test_disable_env_var_skips_silently(self) -> None:
+        path = self.write_analysis({"LAZY_ELIGIBLE": {}, "LOAD_IMPORTS_EAGERLY": []})
+        with mock.patch.dict(os.environ, {DISABLE_ENV_VAR: "1"}):
+            enabled, stderr = self.initialize_capturing_stderr(path)
+        self.assertFalse(enabled)
+        self.assertEqual(stderr, "")
+
+    def test_only_the_exact_disable_value_counts(self) -> None:
+        path = self.write_analysis({"LAZY_ELIGIBLE": {}, "LOAD_IMPORTS_EAGERLY": []})
+        with mock.patch.dict(os.environ, {DISABLE_ENV_VAR: "0"}):
+            enabled, _ = self.initialize_capturing_stderr(path)
+        self.assertTrue(enabled, "only '1' disables; '0' must still enable")
+
+    def test_an_invalid_mode_keeps_the_previous_mode_and_filter(self) -> None:
+        def prior_filter(
+            importing_module: str | None,
+            imported_module: str,
+            fromlist: tuple[str, ...] | None,
+        ) -> bool:
+            return True
+
+        self.addCleanup(sys.set_lazy_imports_filter, sys.get_lazy_imports_filter())
+        sys.set_lazy_imports_filter(prior_filter)
+        mode = sys.get_lazy_imports()
+
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            enabled = initialize(
+                self.write_analysis({"LAZY_ELIGIBLE": {}, "LOAD_IMPORTS_EAGERLY": []}),
+                mode="?",
+            )
+        self.assertFalse(enabled)
+        self.assertIn("lifeguard: lazy imports not enabled", stderr.getvalue())
+        self.assertIs(sys.get_lazy_imports_filter(), prior_filter)
+        self.assertEqual(sys.get_lazy_imports(), mode)
+
+    def test_a_closed_stderr_does_not_escape_initialize(self) -> None:
+        # A frozen or daemonised app can hand us a stderr that is gone.
+        closed = io.StringIO()
+        closed.close()
+        with redirect_stderr(closed):
+            self.assertFalse(initialize(str(self.tmp / "absent.json")))
+
+    def test_the_mode_argument_reaches_the_interpreter(self) -> None:
+        self.assertTrue(
+            initialize(
+                self.write_analysis({"LAZY_ELIGIBLE": {}, "LOAD_IMPORTS_EAGERLY": []}),
+                mode="normal",
+            )
+        )
+        self.assertEqual(sys.get_lazy_imports(), "normal")
+
+    def test_reports_the_floor_on_an_older_interpreter(self) -> None:
+        path = self.write_analysis({"LAZY_ELIGIBLE": {}, "LOAD_IMPORTS_EAGERLY": []})
+        with mock.patch.object(sys, "version_info", (3, 14, 0)):
+            enabled, stderr = self.initialize_capturing_stderr(path)
+        self.assertFalse(enabled)
+        self.assertIn("Python 3.15 or newer", stderr)
