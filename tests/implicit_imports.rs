@@ -220,6 +220,30 @@ mod tests {
         );
     }
 
+    /// `os.path` functions are process-wide, including through another module's `os` binding.
+    #[test]
+    fn test_os_path_patch_opens_a_window() {
+        for window in [
+            "mock.patch(\"os.path.abspath\")",
+            "mock.patch(\"pkg.cli.os.path.dirname\")",
+            "mock.patch(\"pkg.cli.sys.stdout\")",
+            "mock.patch.object(os.path, \"isabs\")",
+        ] {
+            let code = format!(
+                r#"
+            import os
+            from unittest import mock
+            from pkg import cli
+
+            def test_help():
+                with {window}:
+                    cli.main()
+        "#
+            );
+            check_test_module(&code, vec!["pkg", "pkg.cli"]);
+        }
+    }
+
     /// The patcher and the patched object are matched through their imports, so renames count.
     #[test]
     fn test_renamed_patcher_or_target_opens_a_window() {

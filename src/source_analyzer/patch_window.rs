@@ -35,6 +35,23 @@ const PATCH_WINDOW_TARGETS: &[&str] = &[
     "os.environ",
 ];
 
+/// A function of `os.path` (`os.path.dirname`): the module is shared by the whole process.
+fn is_os_path_function(name: &str) -> bool {
+    name.strip_prefix("os.path.")
+        .is_some_and(|attr| !attr.is_empty() && !attr.contains('.'))
+}
+
+/// Whether patching `target` replaces process-wide state: a listed target or an `os.path`
+/// function, also when reached through another module's binding (`pkg.mod.os.path.dirname`).
+fn is_process_wide_target(target: &ModuleName) -> bool {
+    let s = target.as_str();
+    let is_listed =
+        |suffix: &str| PATCH_WINDOW_TARGETS.contains(&suffix) || is_os_path_function(suffix);
+    is_listed(s)
+        || s.match_indices('.')
+            .any(|(dot, _)| is_listed(&s[dot + 1..]))
+}
+
 /// The modules `patch`, `patch.object` and `patch.dict` can be imported from.
 const PATCH_MODULES: &[&str] = &["unittest.mock", "mock"];
 
@@ -95,7 +112,7 @@ impl SourceAnalyzer<'_> {
         if REDIRECTS.contains(&fname.as_str()) {
             return true;
         }
-        let is_target = |target: ModuleName| PATCH_WINDOW_TARGETS.contains(&target.as_str());
+        let is_target = |target: ModuleName| is_process_wide_target(&target);
         if is_patcher(&fname, ".object") {
             let attr = arguments
                 .find_argument_value("attribute", 1)
