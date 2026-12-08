@@ -361,6 +361,8 @@ pub struct SourceAnalyzer<'a> {
     cursor: Cursor,
     /// Module names probed as `sys.modules` keys within this module.
     sys_modules_probed_keys: OnceCell<AHashSet<ModuleName>>,
+    /// Names `from sys import modules` binds, in any scope.
+    sys_modules_import_names: OnceCell<AHashSet<Name>>,
     /// Perf only: `chain_step` results, so a repeated step skips interning `module.attr`.
     step_cache: RefCell<AHashMap<ModuleName, AHashMap<Name, (ModuleName, bool)>>>,
 }
@@ -1343,14 +1345,41 @@ impl<'a> SourceAnalyzer<'a> {
     }
 
     /// Matched on the imported module, not the bound name, so `import sys as s`
-    /// still counts (and `from foo import sys` does not).
+    /// still counts (and `from foo import sys` does not). So does `from sys import modules`.
     fn is_sys_modules_access(&self, expr: &Expr) -> bool {
+        if let Expr::Name(name) = expr {
+            return self.sys_modules_import_names().contains(&name.id)
+                && self.info.resolve(&self.cursor, expr).is_some_and(|res| {
+                    res.imported_target()
+                        .is_some_and(|target| target.as_str() == "sys.modules")
+                });
+        }
         modules_attr_receiver(expr)
             .and_then(|value| self.info.resolve(&self.cursor, value))
             .is_some_and(|res| {
                 res.imported_target()
                     .is_some_and(|target| target.as_str() == "sys")
             })
+    }
+
+    /// Lets most name receivers skip resolution: few modules import `sys.modules` by name.
+    fn sys_modules_import_names(&self) -> &AHashSet<Name> {
+        self.sys_modules_import_names.get_or_init(|| {
+            let scopes = self.info.definitions.definitions.values();
+            scopes
+                .flat_map(|scope| &scope.definitions)
+                .filter(|(name, def)| match &def.style {
+                    DefinitionStyle::Import(m) | DefinitionStyle::ImportAsEq(m) => {
+                        m.as_str() == "sys" && name.as_str() == "modules"
+                    }
+                    DefinitionStyle::ImportAs(m, original) => {
+                        m.as_str() == "sys" && original.as_str() == "modules"
+                    }
+                    _ => false,
+                })
+                .map(|(name, _)| name.clone())
+                .collect()
+        })
     }
 
     /// Python registers a module before running its body and imports every ancestor
@@ -2456,6 +2485,7 @@ impl<'a> Analyzer<'a> for SourceAnalyzer<'a> {
             import_graph,
             cursor: Cursor::new(),
             sys_modules_probed_keys: OnceCell::new(),
+            sys_modules_import_names: OnceCell::new(),
             step_cache: RefCell::default(),
         }
     }

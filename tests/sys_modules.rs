@@ -475,4 +475,43 @@ def probe():
 "#;
         check_effects(code);
     }
+
+    #[test]
+    fn test_access_through_from_import() {
+        let code = r#"
+            from sys import modules
+            from sys import modules as table
+            modules["x"] = None # E: sys-modules-access
+            modules.setdefault("y", None) # E: sys-modules-access
+            z = table["z"] # E: sys-modules-access
+            snapshot = dict(table) # E: sys-modules-access
+        "#;
+        check(code);
+    }
+
+    #[test]
+    fn test_modules_from_another_module_is_not_the_table() {
+        let code = r#"
+            from other import modules
+            first = modules["x"]
+        "#;
+        check(code);
+    }
+
+    #[test]
+    fn test_function_reading_through_from_import_stays_eager() {
+        let reader = r#"
+            from sys import modules
+
+            def get():
+                if "loud" in modules:
+                    return modules["loud"]
+                return None
+        "#;
+        let result = run_lifeguard_analysis(&vec![("reader", reader), ("loud", "")]);
+        assert!(
+            loads_imports_eagerly(&result, "reader"),
+            "only `\"x\" in sys.modules` exempts a read; the probe scan matches by name"
+        );
+    }
 }
