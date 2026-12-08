@@ -365,6 +365,52 @@ mod tests {
     }
 
     #[test]
+    fn test_csr_preserves_edge_direction_and_multiplicity() {
+        let mut g = Graph::new();
+        let a = ModuleName::from_str("a");
+        let b = ModuleName::from_str("b");
+        let c = ModuleName::from_str("c");
+        let isolated = ModuleName::from_str("isolated");
+        for name in [&a, &b, &c, &isolated] {
+            g.add_node(name);
+        }
+        for (from, to) in [(&a, &c), (&b, &b), (&c, &a), (&a, &b), (&a, &c)] {
+            g.add_edge(from, to);
+        }
+
+        for (direction, expected) in [
+            (
+                Direction::Outgoing,
+                vec![vec![2, 1, 2], vec![1], vec![0], vec![]],
+            ),
+            (
+                Direction::Incoming,
+                vec![vec![2], vec![1, 0], vec![0, 0], vec![]],
+            ),
+        ] {
+            let csr = g.csr(direction);
+            assert_eq!(csr.num_nodes(), 4);
+            for (node, neighbors) in expected.iter().enumerate() {
+                assert_eq!(
+                    csr.neighbors(node as u32),
+                    neighbors,
+                    "{direction:?}, {node}"
+                );
+            }
+        }
+        assert_deps(&g, "a", vec!["b", "c", "c"]);
+        assert_rdeps(&g, "b", vec!["a", "b"]);
+    }
+
+    #[test]
+    fn test_csr_empty_graph() {
+        let g = Graph::new();
+        for direction in [Direction::Outgoing, Direction::Incoming] {
+            assert_eq!(g.csr(direction).num_nodes(), 0);
+        }
+    }
+
+    #[test]
     fn test_find_cycles_no_cycles() {
         let mut g = Graph::new();
         let a = ModuleName::from_str("a");
