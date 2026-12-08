@@ -196,6 +196,15 @@ pub(crate) fn resolve_source_map(raw: RawSourceMap) -> SourceMap {
             if !is_python_file(&full_path) && !is_stub_file(&full_path) {
                 return None;
             }
+            // Python finds a.b at a/b.py or a/b/__init__.py, never at a.b.py or a.b/__init__.py
+            if Path::new(&module_path)
+                .with_extension("")
+                .components()
+                .any(|part| part.as_os_str().as_encoded_bytes().contains(&b'.'))
+            {
+                warn!("Skipping '{module_path}': its path is not a module name");
+                return None;
+            }
             let mod_name = match ModuleName::from_relative_path(module_path.as_ref()) {
                 Ok(name) => name,
                 Err(e) => {
@@ -228,7 +237,11 @@ pub(crate) fn resolve_source_map(raw: RawSourceMap) -> SourceMap {
             stubs.push((mod_name, full_path));
             continue;
         }
-        let dominated = priorities.get(&mod_name).is_some_and(|&p| p <= priority);
+        // Equal priorities fall back to the path, so the entry order cannot pick the winner.
+        let dominated = priorities
+            .get(&mod_name)
+            .zip(result.modules.get(&mod_name))
+            .is_some_and(|(&p, kept)| (p, kept) <= (priority, &full_path));
         if !dominated {
             priorities.insert(mod_name, priority);
             result.modules.insert(mod_name, full_path);

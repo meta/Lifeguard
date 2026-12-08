@@ -11,6 +11,8 @@ mod tests {
     use std::collections::BTreeSet;
 
     use lifeguard::find_sources::build_source_db;
+    use lifeguard::find_sources::make_source_map;
+    use lifeguard::pyrefly::module_name::ModuleName;
     use lifeguard::runner::default_python_version;
     use lifeguard::test_lib::populate_temp_dir;
 
@@ -304,5 +306,32 @@ class C:
     fn test_ignores_unrelated_tool_tables() {
         let keys = build_with_pyproject("[tool.black]\nline-length = 88\n").unwrap();
         assert_eq!(keys, BTreeSet::from(["main.py".to_owned()]));
+    }
+
+    #[test]
+    fn test_source_db_module_resolution_is_deterministic() {
+        // Python looks for `a.b` at `a/b.py`; a dotted path must not stand in for it, and a tie
+        // between two spellings of one path must not depend on hash order.
+        for _ in 0..32 {
+            let build_map = BTreeMap::from([
+                ("a/__init__.py".to_owned(), "/r/a/__init__.py".to_owned()),
+                ("a/b.py".to_owned(), "/r/a/b.py".to_owned()),
+                ("a.b.py".to_owned(), "/r/a.b.py".to_owned()),
+                ("c.d.py".to_owned(), "/r/c.d.py".to_owned()),
+                ("e/f/g.py".to_owned(), "/r/e/f/g.py".to_owned()),
+                ("e.f/g.py".to_owned(), "/r/e.f/g.py".to_owned()),
+                ("h//i.py".to_owned(), "/r/h2/i.py".to_owned()),
+                ("h/i.py".to_owned(), "/r/h1/i.py".to_owned()),
+            ]);
+            let modules = make_source_map(build_map).modules;
+            let module = |name| modules.get(&ModuleName::from_str(name));
+            assert_eq!(module("a.b").and_then(|p| p.to_str()), Some("/r/a/b.py"));
+            assert_eq!(module("c.d"), None);
+            assert_eq!(
+                module("e.f.g").and_then(|p| p.to_str()),
+                Some("/r/e/f/g.py")
+            );
+            assert_eq!(module("h.i").and_then(|p| p.to_str()), Some("/r/h1/i.py"));
+        }
     }
 }
