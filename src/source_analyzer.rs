@@ -325,6 +325,15 @@ const WHOLE_DICT_METHODS: &[&str] = &[
 /// `__setattr__`. A store on one reaches only the thread that makes it.
 const THREAD_LOCAL_CLASSES: &[&str] = &["threading.local", "_thread._local"];
 
+/// Special forms the stubs declare as values, not classes; they define no methods a
+/// subclass inherits.
+const TYPING_SPECIAL_BASES: &[&str] = &[
+    "typing.Generic",
+    "typing.Protocol",
+    "typing_extensions.Generic",
+    "typing_extensions.Protocol",
+];
+
 fn is_builtin_literal(expr: &Expr) -> bool {
     matches!(
         expr,
@@ -1117,16 +1126,67 @@ impl<'a> SourceAnalyzer<'a> {
     }
 
     /// Check whether a method call may mutate its receiver. For stub-defined types,
-    /// we trust the annotation: only `mutation()` methods return true. For types not
-    /// in stubs (project-defined classes), we conservatively assume mutation.
+    /// we trust the annotation: only `mutation()` methods return true. A type not in
+    /// stubs (a project-defined class), or a stub class whose bases leave the stubs
+    /// before reaching a definition, is conservatively assumed to mutate.
     fn may_mutate_receiver(&self, typ: &ModuleName, method_name: &Name) -> bool {
-        let method_fqn = typ.append(method_name);
         let stub_module = typ.parent().unwrap_or(*typ);
-        let Some(stub) = self.info.stubs.get(&stub_module) else {
+        if self.info.stubs.get(&stub_module).is_none() {
             return true;
+        }
+        self.stub_method_mutates(*typ, method_name, &mut AHashSet::new())
+            .unwrap_or(false)
+    }
+
+    /// Whether the stub definition `typ` inherits for `method_name` is a
+    /// `mutation()`, taking the first definition depth-first along the bases.
+    /// `None` when no class in the chain defines it.
+    fn stub_method_mutates(
+        &self,
+        typ: ModuleName,
+        method_name: &Name,
+        visited: &mut AHashSet<ModuleName>,
+    ) -> Option<bool> {
+        if !visited.insert(typ) {
+            return None;
+        }
+        let stub = self.info.stubs.get(&typ.parent().unwrap_or(typ))?;
+        let class = stub.classes.lookup(&typ)?;
+        if class.get_field(method_name).is_some() {
+            return Some(
+                stub.module_effects
+                    .scope_has_effect(&typ.append(method_name), EffectKind::Mutation),
+            );
+        }
+        class.bases.iter().find_map(|base| {
+            if TYPING_SPECIAL_BASES.contains(&base.as_str()) {
+                return None;
+            }
+            match self.stub_class(*base) {
+                Some(base) => self.stub_method_mutates(base, method_name, visited),
+                // A base the stubs cannot see may define it.
+                None => Some(true),
+            }
+        })
+    }
+
+    /// `name` as a class in the stubs, following a re-export (`collections.abc` re-exports
+    /// `typing.MutableMapping`) when the class is not defined where it is named.
+    fn stub_class(&self, name: ModuleName) -> Option<ModuleName> {
+        let defines = |class: &ModuleName| {
+            self.info
+                .stubs
+                .get(&class.parent().unwrap_or(*class))
+                .is_some_and(|stub| stub.classes.lookup(class).is_some())
         };
-        stub.module_effects
-            .scope_has_effect(&method_fqn, EffectKind::Mutation)
+        if defines(&name) {
+            return Some(name);
+        }
+        self.info
+            .exports
+            .resolve_transitive(&Attribute::from_module_name(&name))
+            .map(|target| target.as_module_name())
+            .filter(defines)
     }
 
     fn check_indirectly_called_method(

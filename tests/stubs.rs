@@ -136,6 +136,41 @@ def g():
     }
 
     #[test]
+    fn test_inherited_stub_mutation_flags_global_receiver() {
+        // `dict` defines none of these; it inherits them from `MutableMapping`.
+        let code = r#"
+d = {}
+
+def f():
+    d.clear() # E: method-call # E: global-var-mutation
+    d.setdefault("k", 1) # E: method-call # E: global-var-mutation
+    d.popitem() # E: method-call # E: global-var-mutation
+
+def g():
+    d.keys() # E: method-call
+"#;
+        check_effects(code);
+    }
+
+    #[test]
+    fn test_method_inherited_through_a_base_the_stubs_cannot_resolve() {
+        // `Shelf` defines neither; its base is `collections.abc.MutableMapping`, a
+        // re-export the stub class table has no entry for.
+        let code = r#"
+import shelve
+
+s = shelve.Shelf({}) # E: imported-function-call
+
+def f():
+    s.clear() # E: imported-type-attr # E: method-call # E: global-var-mutation
+
+def g():
+    s.get("k") # E: imported-type-attr # E: method-call
+"#;
+        check_effects(code);
+    }
+
+    #[test]
     fn test_no_effects() {
         let code = r#"
 import lifeguard_test

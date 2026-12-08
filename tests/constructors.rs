@@ -276,6 +276,55 @@ class B(A):  # E: unsafe-function-call
         check(code);
     }
 
+    /// `Base[int]` evaluates to an alias whose `__mro_entries__` puts `Base` in
+    /// the MRO, so its `__init_subclass__` runs as for a plain `Base`.
+    #[test]
+    fn test_init_subclass_through_a_subscripted_generic_base() {
+        let base = r#"
+from typing import Generic, TypeVar
+
+T = TypeVar("T")
+REG = []
+
+class Base(Generic[T]):
+    def __init_subclass__(cls, **kw):
+        super().__init_subclass__(**kw)
+        REG.append(cls)
+"#;
+        let plugin = r#"
+from base import Base
+
+class Plugin(Base[int]):  # E: unsafe-function-call
+    pass
+"#;
+        check_all(vec![("base", base), ("plugin", plugin)]);
+    }
+
+    #[test]
+    fn test_inherited_metaclass_through_a_subscripted_generic_base() {
+        let base = r#"
+from typing import Generic, TypeVar
+
+T = TypeVar("T")
+REG = []
+
+class Meta(type):
+    def __init__(cls, name, bases, attrs):
+        super().__init__(name, bases, attrs)
+        REG.append(cls)
+
+class Base(Generic[T], metaclass=Meta):
+    pass
+"#;
+        let plugin = r#"
+from base import Base
+
+class Plugin(Base[int]):  # E: unsafe-function-call
+    pass
+"#;
+        check_all(vec![("base", base), ("plugin", plugin)]);
+    }
+
     #[test]
     fn test_safe_init_subclass_is_not_an_error() {
         let code = r#"

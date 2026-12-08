@@ -1221,6 +1221,32 @@ class Child(Base):
         assert_paths_agree_sharded(&modules);
     }
 
+    /// The same registering base, subclassed through a subscripted generic.
+    #[test]
+    fn subclass_of_a_subscripted_registering_base_agrees() {
+        let base = r#"
+from typing import Generic, TypeVar
+
+T = TypeVar("T")
+REGISTRY = []
+
+
+class Base(Generic[T]):
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        REGISTRY.append(cls)
+"#;
+        let user = r#"
+from base import Base
+
+
+class Child(Base[int]):
+    pass
+"#;
+        let modules = vec![("base", base), ("user", user)];
+        assert_paths_agree_sharded(&modules);
+    }
+
     #[test]
     fn decorator_reexported_from_another_library_through_an_own_module_agrees() {
         // `sm.compat.pandas` re-exports `Appender` from another library; at 2 shards

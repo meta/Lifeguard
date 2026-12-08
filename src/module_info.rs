@@ -652,6 +652,11 @@ impl<'a> CombinedDefinitionClassBuilder<'a> {
             return;
         };
         for base in &args.args {
+            // `Base[int]`'s `__mro_entries__` puts `Base` itself in the MRO.
+            let base = match base {
+                Expr::Subscript(subscript) => &*subscript.value,
+                base => base,
+            };
             if let Some(b) = self.get_class_name(base) {
                 class.bases.push(b);
             } else {
