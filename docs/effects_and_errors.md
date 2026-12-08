@@ -70,6 +70,14 @@ share effects, so an annotated overload can replace those unknown markers.
 Do not combine `no_effects()` with other effect kinds for the same function,
 including across overloads: the stub analyzer rejects the conflict.
 
+A stub class inherits `mutation()` from its bases: `dict` declares no `clear`,
+so `d.clear()` takes the annotation on `MutableMapping.clear`. A subscripted
+base such as `MutableMapping[_KT, _VT]`, in stubs or source, counts as the class
+it subscripts (`MutableMapping`), the class `__mro_entries__` puts in the MRO.
+A base named through a re-export (`collections.abc.MutableMapping`) is followed
+to the class it re-exports; a base the stubs cannot resolve may define the method,
+so the call is assumed to mutate.
+
 ## Errors
 
 An error (formally `SafetyError`) represents a Lazy Imports incompatibility — a reason why a module cannot be safely lazily imported.
