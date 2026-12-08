@@ -38,6 +38,10 @@ pub struct LifeGuardOutput {
     // Uses DashMap for concurrent insertion during analysis.
     pub lazy_eligible: DashMap<ModuleName, SmallSet<ModuleName>>,
 
+    // Analyzed modules that are not keys of `lazy_eligible`, so a consumer can tell an
+    // ineligible submodule in `from X import Y` from an attribute of an analyzed `X`.
+    pub lazy_ineligible: SmallSet<ModuleName>,
+
     // Whether to sort keys and values for deterministic output.
     pub sorted_output: bool,
 
@@ -52,16 +56,12 @@ impl Serialize for LifeGuardOutput {
         S: Serializer,
     {
         let num_fields =
-            2 + self.implicit_imports.is_some() as usize + self.import_cycles.is_some() as usize;
+            3 + self.implicit_imports.is_some() as usize + self.import_cycles.is_some() as usize;
         let mut state = serializer.serialize_struct("LifeGuardOutput", num_fields)?;
-        if self.sorted_output {
-            let mut items: Vec<&ModuleName> = self.load_imports_eagerly.iter().collect();
-            items.sort();
-            state.serialize_field("LOAD_IMPORTS_EAGERLY", &items)?;
-        } else {
-            let items: Vec<&ModuleName> = self.load_imports_eagerly.iter().collect();
-            state.serialize_field("LOAD_IMPORTS_EAGERLY", &items)?;
-        }
+        state.serialize_field(
+            "LOAD_IMPORTS_EAGERLY",
+            &self.module_list(&self.load_imports_eagerly),
+        )?;
         if self.sorted_output {
             let mut keys: Vec<ModuleName> = self.lazy_eligible.iter().map(|e| *e.key()).collect();
             keys.sort();
@@ -78,6 +78,7 @@ impl Serialize for LifeGuardOutput {
         } else {
             state.serialize_field("LAZY_ELIGIBLE", &UnsortedDashMap(&self.lazy_eligible))?;
         }
+        state.serialize_field("LAZY_INELIGIBLE", &self.module_list(&self.lazy_ineligible))?;
 
         // Always sort implicit_imports and import_cycles — these are only
         // included in verbose mode where determinism matters more than speed.
@@ -144,10 +145,19 @@ impl LifeGuardOutput {
         LifeGuardOutput {
             load_imports_eagerly: SmallSet::new(),
             lazy_eligible: DashMap::new(),
+            lazy_ineligible: SmallSet::new(),
             sorted_output,
             implicit_imports: None,
             import_cycles: None,
         }
+    }
+
+    fn module_list<'a>(&self, modules: &'a SmallSet<ModuleName>) -> Vec<&'a ModuleName> {
+        let mut items: Vec<&ModuleName> = modules.iter().collect();
+        if self.sorted_output {
+            items.sort();
+        }
+        items
     }
 }
 
@@ -166,6 +176,8 @@ mod tests {
         output.load_imports_eagerly.insert(mn("z_mod"));
         output.load_imports_eagerly.insert(mn("a_mod"));
         output.lazy_eligible.insert(mn("foo"), SmallSet::new());
+        output.lazy_ineligible.insert(mn("z_unsafe"));
+        output.lazy_ineligible.insert(mn("a_unsafe"));
 
         let json = serde_json::to_string(&output).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -174,6 +186,10 @@ mod tests {
         assert_eq!(eager[0].as_str().unwrap(), "a_mod");
         assert_eq!(eager[1].as_str().unwrap(), "z_mod");
         assert!(parsed["LAZY_ELIGIBLE"]["foo"].is_array());
+        assert_eq!(
+            parsed["LAZY_INELIGIBLE"],
+            serde_json::json!(["a_unsafe", "z_unsafe"])
+        );
     }
 
     #[test]

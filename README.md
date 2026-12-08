@@ -132,7 +132,7 @@ You can generate this automatically using `cargo run -- gen-source-db` (see [Run
 
 ## Output Format
 
-Lifeguard writes a JSON file with two fields:
+Lifeguard writes a JSON file with three fields:
 
 ```json
 {
@@ -141,6 +141,7 @@ Lifeguard writes a JSON file with two fields:
         "module2": ["module3", "module4"],
         "module5": []
     },
+    "LAZY_INELIGIBLE": ["module3", "module4", "module99", "module100"],
     "LOAD_IMPORTS_EAGERLY": ["module5", "module99", "module100"]
 }
 ```
@@ -154,6 +155,10 @@ A dictionary mapping modules that are safe for Lazy Imports to a list of their d
 - `"module2": ["module3", "module4"]` — `module2` is safe for Lazy Imports, **but only if** `module3` and `module4` have already been imported.
 
 **Important:** Modules that do *not* appear as keys in this dictionary have been analyzed as unsafe for Lazy Imports.
+
+### `LAZY_INELIGIBLE`
+
+The analyzed modules that are not keys of `LAZY_ELIGIBLE`. A module in neither field was not analyzed, so in `from X import Y` with `X` analyzed, `X.Y` in neither field is an attribute of `X` rather than a submodule.
 
 ### `LOAD_IMPORTS_EAGERLY`
 

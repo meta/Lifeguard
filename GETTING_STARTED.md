@@ -108,6 +108,11 @@ The JSON written to `output.json` contains these keys (the last two only with
     "safe_module": [],
     "unsafe_module": []
   },
+  "LAZY_INELIGIBLE": [
+    "has_finalizer",
+    "main",
+    "uses_exec"
+  ],
   "IMPLICIT_IMPORTS": {},
   "IMPORT_CYCLES": []
 }
@@ -124,6 +129,8 @@ The JSON written to `output.json` contains these keys (the last two only with
   - A non-empty list (like `importer` above) means the module
     is safe *except* those dependencies must be loaded eagerly.
   - A module can appear in both `LAZY_ELIGIBLE` and `LOAD_IMPORTS_EAGERLY`.
+- **`LAZY_INELIGIBLE`** — the analyzed modules that are not keys of
+  `LAZY_ELIGIBLE`. A name in neither field was not analyzed as a module.
 - **`IMPLICIT_IMPORTS`** and **`IMPORT_CYCLES`** — diagnostic details included
   only with `--verbose-output`. Both are empty in this sample run.
 

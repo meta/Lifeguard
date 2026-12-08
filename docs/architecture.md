@@ -16,7 +16,7 @@ AST parsing is on-demand — modules are parsed as needed during import graph co
 - `source_map.rs` loads the source DB and provides the `ModuleProvider` trait for on-demand parsing
 - `imports.rs` builds the `ImportGraph` and collects `Exports` in a single pass over all modules
 - `project.rs` exposes the whole-project analysis API; `project/analysis.rs` dispatches parallel per-module analysis and finalizes safety, `project/builder.rs` constructs immutable `ProjectInfo` facts, and the other `project/` submodules compute imports and safety verdicts
-- `output/policy.rs` walks the import graph to build the final `LifeGuardOutput` (lazy_eligible dict + load_imports_eagerly set)
+- `output/policy.rs` walks the import graph to build the final `LifeGuardOutput` (lazy_eligible dict, lazy_ineligible set, load_imports_eagerly set)
 
 ### Project dependency layers
 
@@ -190,7 +190,7 @@ These are critical design decisions affecting correctness:
 
 ### Output Structure
 
-The analyzer produces a `LifeGuardOutput` with two main components:
+The analyzer produces a `LifeGuardOutput` with three main components:
 
 1. **`lazy_eligible`** (HashMap): Maps safe modules → set of failing dependencies that must be loaded eagerly
    - This is the primary mechanism for controlling lazy import behavior
@@ -207,6 +207,9 @@ The analyzer produces a `LifeGuardOutput` with two main components:
      - `ChrootCall` - modules that call `os.chroot()` (no import can load after it); when any module does, `lazy_eligible` is emptied for the whole program
    - **Do NOT use `load_imports_eagerly` for general "unsafe module" handling** - that's what the `lazy_eligible` dict is for
    - The `load_imports_eagerly` set tells the loader to completely disable lazy import behavior for that module's imports
+
+3. **`lazy_ineligible`** (Set): Analyzed modules that are not keys of `lazy_eligible`
+   - Lets a loader tell `from X import Y` of an ineligible submodule `X.Y` from an attribute of an analyzed `X`: an attribute is in neither `lazy_eligible` nor `lazy_ineligible`
 
 **Key distinction**: To mark a third-party module as unsafe for lazy imports, it should appear in the `lazy_eligible` dict values (as a failing dependency), NOT in the `load_imports_eagerly` set.
 

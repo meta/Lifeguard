@@ -617,6 +617,7 @@ impl LifeGuardAnalysis {
             LifeGuardOutput {
                 load_imports_eagerly: classified.load_imports_eagerly,
                 lazy_eligible,
+                lazy_ineligible: SmallSet::new(),
                 sorted_output: options.sorted_output,
                 implicit_imports: Some(classified.implicit_imports),
                 import_cycles: Some(all_cycles),
@@ -625,6 +626,7 @@ impl LifeGuardAnalysis {
             LifeGuardOutput {
                 load_imports_eagerly: classified.load_imports_eagerly,
                 lazy_eligible,
+                lazy_ineligible: SmallSet::new(),
                 sorted_output: options.sorted_output,
                 implicit_imports: None,
                 import_cycles: None,
@@ -650,6 +652,11 @@ impl LifeGuardAnalysis {
         if enters_chroot {
             analysis.output.lazy_eligible.clear();
         }
+        // After every removal from `lazy_eligible`.
+        analysis.output.lazy_ineligible = source_modules
+            .into_iter()
+            .filter(|module| !analysis.output.lazy_eligible.contains_key(module))
+            .collect();
         analysis
     }
 

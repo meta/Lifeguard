@@ -123,6 +123,7 @@ mod tests {
             .insert(ModuleName::from_str("os"));
         let expected_output = serde_json::json!({
             "LOAD_IMPORTS_EAGERLY": ["os"],
+            "LAZY_INELIGIBLE": [],
             "LAZY_ELIGIBLE": {
                 "os": ["buoy", "swim.safe"],
                 "sys": [],
@@ -387,6 +388,7 @@ mod tests {
 
         let expected_output = serde_json::json!({
             "LOAD_IMPORTS_EAGERLY": ["m3", "m5"],
+            "LAZY_INELIGIBLE": ["m2", "m5"],
             "LAZY_ELIGIBLE": {
                 "m1": [],
                 "m3": ["m2"],
@@ -425,6 +427,7 @@ mod tests {
         // `hooks` stays lazy-eligible with no failing deps; only its own imports go eager
         let expected_output = serde_json::json!({
             "LOAD_IMPORTS_EAGERLY": ["hooks"],
+            "LAZY_INELIGIBLE": [],
             "LAZY_ELIGIBLE": {
                 "consumer": [],
                 "helper": [],
@@ -467,6 +470,7 @@ mod tests {
         // `pkg.shim` stays lazy-eligible; only its own imports go eager
         let expected_output = serde_json::json!({
             "LOAD_IMPORTS_EAGERLY": ["pkg.shim"],
+            "LAZY_INELIGIBLE": [],
             "LAZY_ELIGIBLE": {
                 "consumer": ["pkg.shim"],
                 "pkg.rust": [],
@@ -552,6 +556,7 @@ mod tests {
 
         let expected_output = serde_json::json!({
             "LOAD_IMPORTS_EAGERLY": ["m3", "m5"],
+            "LAZY_INELIGIBLE": ["m5"],
             "LAZY_ELIGIBLE": {
                 "m1": [],
                 "m3": ["m2"],
@@ -578,6 +583,7 @@ mod tests {
 
         let expected_output = serde_json::json!({
             "LOAD_IMPORTS_EAGERLY": [],
+            "LAZY_INELIGIBLE": [],
             "LAZY_ELIGIBLE": {
                 "m1": ["a", "b", "c", "x", "x.y", "z"],
             }
@@ -616,6 +622,7 @@ mod tests {
 
         let expected_output = serde_json::json!({
             "LOAD_IMPORTS_EAGERLY": [],
+            "LAZY_INELIGIBLE": [],
             "LAZY_ELIGIBLE": {
                 "m1": [],
                 "m2": [],
@@ -643,6 +650,7 @@ mod tests {
 
         let expected_output = serde_json::json!({
             "LOAD_IMPORTS_EAGERLY": [],
+            "LAZY_INELIGIBLE": ["m1"],
             "LAZY_ELIGIBLE": {
             }
         });
@@ -1542,5 +1550,28 @@ mod tests {
         ];
         let result = run_lifeguard_analysis(&modules);
         assert!(has_lazy_eligible_dep(&result, "pkg.cli", "pkg.cli"));
+    }
+
+    /// `from pkg import name` reads an attribute unless `pkg.name` is a module; a consumer can
+    /// tell them apart only if the output names the analyzed modules that are not eligible.
+    #[test]
+    fn test_lazy_ineligible_lists_analyzed_modules_that_are_not_eligible() {
+        let modules = vec![
+            ("pkg.__init__", "def helper():\n    pass\n"),
+            ("pkg.safe", "class C:\n    pass\n"),
+            ("pkg.unsafe", "from pkg.safe import C\nC[4] = 3\n"),
+            (
+                "app",
+                "from pkg import helper, safe, unsafe\nimport absent.mod\n",
+            ),
+        ];
+        let result = run_lifeguard_analysis(&modules);
+        let ineligible: Vec<&str> = result
+            .output
+            .lazy_ineligible
+            .iter()
+            .map(|m| m.as_str())
+            .collect();
+        assert_eq!(ineligible, ["pkg.unsafe"]);
     }
 }
