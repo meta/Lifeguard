@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
+from typing import TypeGuard
 
 
 def _is_initialized(name: str) -> bool:
@@ -110,6 +112,42 @@ class _LifeguardFilter:
             self._reported_failure = True
         # Reporting can re-enter the filter; do not hold the lock while writing.
         _warn("filter failed, importing eagerly", exc)
+
+
+def _is_module_list(value: object) -> TypeGuard[list[str]]:
+    return isinstance(value, list) and all(isinstance(name, str) for name in value)
+
+
+def _load_analysis(
+    path: str | os.PathLike[str],
+) -> tuple[_EagerImports, frozenset[str], frozenset[str] | None]:
+    import json
+
+    with open(path, "rb") as handle:
+        analysis = json.load(handle)
+    if not isinstance(analysis, dict):
+        raise ValueError("analysis must be a JSON object")
+    eligible = analysis.get("LAZY_ELIGIBLE")
+    if not isinstance(eligible, dict):
+        raise ValueError("analysis has no LAZY_ELIGIBLE object")
+    for name, deps in eligible.items():
+        if (
+            not isinstance(name, str)
+            or not isinstance(deps, list)
+            or any(not isinstance(dep, str) for dep in deps)
+        ):
+            raise ValueError(
+                "LAZY_ELIGIBLE must map module names to lists of module names"
+            )
+    eager_modules = analysis.get("LOAD_IMPORTS_EAGERLY")
+    if not _is_module_list(eager_modules):
+        raise ValueError("LOAD_IMPORTS_EAGERLY must be a list of module names")
+    # Absent from analyses written before the analyzer emitted it.
+    ineligible = analysis.get("LAZY_INELIGIBLE")
+    if ineligible is not None and not _is_module_list(ineligible):
+        raise ValueError("LAZY_INELIGIBLE must be a list of module names")
+    analyzed = None if ineligible is None else frozenset(eligible).union(ineligible)
+    return _EagerImports(eligible), frozenset(eager_modules), analyzed
 
 
 def _warn(message: str, exc: Exception | None = None) -> None:
