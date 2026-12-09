@@ -14,6 +14,7 @@ use tracing::info;
 use tracing::warn;
 
 use crate::cache::LibraryCache;
+use crate::commands::install_rayon_pool;
 use crate::runner::DEFAULT_PYTHON_VERSION;
 use crate::runner::Options;
 use crate::runner::analyze_library;
@@ -90,23 +91,11 @@ const MODULES_PER_THREAD: usize = 64;
 /// going from 8 to 72 threads left wall time unchanged while CPU grew ~8x. Thousands
 /// of these actions share a machine, so that CPU is contention, not speed, is the main issue.
 fn size_rayon_pool(source_count: usize) {
-    // An explicit `RAYON_NUM_THREADS` wins. Building the pool here would override
-    // it, which silently leaves the benchmark measuring whatever width the host
-    // happens to have. Production does not set it and keeps the sizing below.
-    if std::env::var_os("RAYON_NUM_THREADS").is_some() {
-        return;
-    }
     let available = std::thread::available_parallelism().map_or(1, |n| n.get());
     // Reached stubs dominate the workload for a small library, so a library with
     // almost no sources of its own still deserves more than one thread.
     let modules = source_count + REACHED_STUB_ESTIMATE;
-    let threads = (modules / MODULES_PER_THREAD).clamp(1, available);
-    if let Err(e) = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build_global()
-    {
-        warn!("could not size the rayon pool to {threads} threads: {e}");
-    }
+    install_rayon_pool((modules / MODULES_PER_THREAD).clamp(1, available));
 }
 
 /// Rough count of bundled stubs a library pulls in; see `build_with_exports`.
