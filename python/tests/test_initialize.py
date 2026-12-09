@@ -149,6 +149,30 @@ class InitializeFailureTest(unittest.TestCase):
         self.assertIs(self.state["filter"], self.previous_filter)
         self.assertIn("restore", self.api.stderr.getvalue())
 
+    def test_filter_is_restored_only_once_the_mode_is_back(self) -> None:
+        for restore_takes_effect in (False, True):
+            with self.subTest(restore_takes_effect=restore_takes_effect):
+                self.state.update(mode="normal", filter=self.previous_filter)
+
+                def set_mode(
+                    mode: str, takes_effect: bool = restore_takes_effect
+                ) -> None:
+                    if mode == "all" or takes_effect:
+                        self.state["mode"] = mode
+                    raise RuntimeError("mode failed")
+
+                self.api.set_lazy_imports.side_effect = set_mode
+                self.assertFalse(runtime.initialize(self.analysis))
+                if restore_takes_effect:
+                    self.assertEqual(self.state["mode"], "normal")
+                    self.assertIs(self.state["filter"], self.previous_filter)
+                else:
+                    self.assertEqual(self.state["mode"], "all")
+                    self.assertIsInstance(
+                        self.state["filter"], runtime._LifeguardFilter
+                    )
+                    self.assertIn("kept Lifeguard's filter", self.api.stderr.getvalue())
+
     def test_failed_filter_restore_is_reported(self) -> None:
         def set_mode(mode: str) -> None:
             if mode == "all":

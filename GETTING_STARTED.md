@@ -12,9 +12,14 @@ lifeguard run-tree /path/to/project output.json --verbose-output verbose.txt
 ```
 
 Wheels are available for Linux, macOS, and Windows on Python 3.12 or newer, so
-no Rust toolchain is needed. `python -m lifeguard_lazy_imports` is equivalent
-to the `lifeguard` command. In the Cargo examples below, substitute `lifeguard`
+no Rust toolchain is needed. `python -m lifeguard` and
+`python -m lifeguard_lazy_imports` are both equivalent to the `lifeguard`
+command. The distribution is `lifeguard-lazy-imports`; `pip install lifeguard`
+is an unrelated PyPI project. In the Cargo examples below, substitute `lifeguard`
 for `cargo run --`; the bundled sample project is in the repository, not the package.
+
+Releases with runtime integration can pass the `output.json` below to
+`lifeguard.initialize()` on Python 3.15. See the [runtime integration guide](docs/runtime_integration.md).
 
 ## Prerequisites for Building from Source
 

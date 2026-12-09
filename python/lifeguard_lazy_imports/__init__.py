@@ -185,7 +185,7 @@ def _install_filter(
     filt: _LifeguardFilter,
     mode: Literal["all", "normal"],
     previous_filter: Callable[..., bool] | None,
-) -> list[tuple[str, Exception]]:
+) -> list[tuple[str, Exception | None]]:
     """Install under the configuration lock; return diagnostics for later reporting."""
     previous_mode = sys.get_lazy_imports()
     try:
@@ -193,13 +193,26 @@ def _install_filter(
         sys.set_lazy_imports_filter(filt)
         sys.set_lazy_imports(mode)
     except Exception as exc:
-        failures = [("lazy imports not enabled", exc)]
+        failures: list[tuple[str, Exception | None]] = [
+            ("lazy imports not enabled", exc)
+        ]
         try:
             sys.set_lazy_imports(previous_mode)
         except Exception as restore_error:
             failures.append(
                 ("could not restore previous lazy-import mode", restore_error)
             )
+        try:
+            mode_restored = sys.get_lazy_imports() == previous_mode
+        except Exception as read_error:
+            failures.append(("could not read lazy-import mode", read_error))
+            mode_restored = False
+        if not mode_restored:
+            # Without this filter, the changed mode would defer imports unchecked.
+            failures.append(
+                ("kept Lifeguard's filter because the mode was not restored", None)
+            )
+            return failures
         try:
             sys.set_lazy_imports_filter(previous_filter)
         except Exception as restore_error:
@@ -218,7 +231,8 @@ def initialize(path: str | os.PathLike[str], *, mode: str = "all") -> bool:
     Returns True on installation, False on unsupported Python or any failure.
 
     Failures are reported to stderr on a best-effort basis. A failed installation
-    attempts to restore both previous settings and reports restoration failures.
+    restores the previous mode, and the previous filter only once the mode is back;
+    otherwise Lifeguard's filter stays installed. Restoration failures are reported.
     ``LIFEGUARD_DISABLE_LAZY_IMPORTS=1`` silently leaves configuration untouched.
 
     Configure at startup, before application imports and threads. Calls here are

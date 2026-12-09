@@ -32,12 +32,11 @@ This means Lifeguard will err on the side of marking potentially compatible modu
 For a deeper look at the analysis pipeline and architecture, see [docs/architecture.md](docs/architecture.md).
 
 ## Project Stage: Beta
-Lifeguard is in active development. We are aiming to be ready for general use by the [Python 3.15 final release](https://peps.python.org/pep-0790/).
+Lifeguard is in active development. Runtime integration is experimental.
 
 ### Items on our roadmap
-- We've tested and support Python 3.12 and 3.14. Other versions may also work. To analyze the explicit `lazy import` syntax from [PEP 810](https://peps.python.org/pep-0810/), pass `--python-version 3.15`.
+- To analyze the explicit `lazy import` syntax from [PEP 810](https://peps.python.org/pep-0810/), pass `--python-version 3.15`.
 - We are actively developing a standalone linter output mode to help users identify which specific lines in their codebase are incompatible with Lazy Imports.
-- We plan to add support for easy ingestion of Lifeguard's output to drive Lazy Imports enablement for advanced users (see [Using the Output](#using-the-output)).
 
 ## Install from PyPI
 
@@ -48,7 +47,7 @@ pip install lifeguard-lazy-imports
 lifeguard run-tree /path/to/project output.json --verbose-output verbose.txt
 ```
 
-`python -m lifeguard_lazy_imports` is equivalent to the `lifeguard` command. The `cargo run --` examples below build and run the tool from source; with the installed package, replace `cargo run --` with `lifeguard`.
+`python -m lifeguard` and `python -m lifeguard_lazy_imports` are both equivalent to the `lifeguard` command. Note the distribution name is `lifeguard-lazy-imports`; `pip install lifeguard` is an unrelated PyPI project. The `cargo run --` examples below build and run the tool from source; with the installed package, replace `cargo run --` with `lifeguard`.
 PyPI releases are cut manually and can lag behind the main branch. Run `lifeguard --help` to see what your installed version supports.
 
 ## Prerequisites for Building from Source
@@ -180,9 +179,26 @@ Lifeguard can be used as a standalone linter to identify which specific lines in
 
 ### To drive a lazy import loader
 
-The JSON output is designed to drive a lazy import loader's filter function. In Python 3.15, [`sys.set_lazy_imports_filter()`](https://peps.python.org/pep-0810/#lazy-imports-filter) installs a callback that controls which imports are deferred and which are loaded eagerly. Lifeguard's output provides the data needed to build this filter — using `LAZY_ELIGIBLE` to identify safe modules and their constraints, and `LOAD_IMPORTS_EAGERLY` to identify modules that need all imports resolved upfront.
+With a release that includes runtime integration, pass the JSON to `lifeguard.initialize()` to enable lazy imports under the analyzer's policy:
 
-We plan to provide tooling for easy ingestion of Lifeguard's output ahead of the Python 3.15 release. This is a work in progress.
+```python
+import lifeguard
+
+
+def main():
+    lifeguard.initialize("lazy-import-analysis.json")
+    from myapp.cli import run
+
+    run()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+Under the hood it installs a callback with [`sys.set_lazy_imports_filter()`](https://peps.python.org/pep-0810/#lazy-imports-filter) before switching to `sys.set_lazy_imports("all")`. Runtime integration requires Python 3.15. Unsupported interpreters and invalid analysis return `False` with best-effort diagnostics; on installation failure, it restores the previous mode, and the previous filter only once the mode is back. Call it before application imports and before starting threads. The function-local application import runs eagerly, but its subsequent module-level imports can be deferred.
+
+See the [runtime integration guide](https://github.com/facebook/Lifeguard/blob/main/docs/runtime_integration.md) for the filter rules, the `LIFEGUARD_DISABLE_LAZY_IMPORTS` kill switch, and how to check what got deferred.
 
 ## Implementation
 Lifeguard is implemented in Rust. We leverage [ruff](https://github.com/astral-sh/ruff) for AST traversal and re-use several crates from [pyrefly](https://github.com/facebook/pyrefly). We also extend `.pyi` stub files to annotate known side effects in third-party libraries — for example, marking that a particular module-level function call in a dependency has observable behavior. These stubs are stored in the `resources/` folder. See [resources/stubs/stubs.md](resources/stubs/stubs.md) for details on how effect annotations work alongside standard type stubs.
