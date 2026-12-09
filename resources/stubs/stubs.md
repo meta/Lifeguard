@@ -35,3 +35,11 @@ whole set is unsafe; purity has to be said out loud with `no_effects()`.
 
 Use `no_effects()` only for a function with no other declared effects; the stub
 analyzer rejects combining it with other effect kinds, even across overloads.
+
+## Submodules a package binds
+
+A package that binds one of its own submodules at runtime (`collections` sets
+`abc = _collections_abc` from 3.13) needs the binding in its stub, or reading
+`pkg.sub` is reported as an implicit import. Write it as an import
+(`import _collections_abc as abc`): definitions in a stub do not count as package
+bindings, re-exports do. Guard it on the versions that have it.

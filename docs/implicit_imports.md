@@ -65,6 +65,12 @@ A called import is **not** implicit if any of the following hold:
 6. **Startup submodule**: The name is in the analyzer's fixed startup set:
    `encodings.aliases`, `encodings.utf_8`, or `os.path`.
 
+7. **Name the package binds**: The package binds the name itself at module scope, by
+   definition (`sub = ...`, `def sub`) or re-export (`from .sub import sub`,
+   `import x as sub`). Reading `pkg.sub` then returns that binding, whatever submodule
+   shares the name. A library's own pass only sees its own packages, so the reduce
+   applies this check again with every library's bindings.
+
 The final result is: `called_imports − non_implicit_imports = implicit_imports`.
 
 ### Imports Read Inside a Patch Window
