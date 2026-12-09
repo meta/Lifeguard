@@ -395,4 +395,15 @@ class MyTest(TestCase):
 "#;
         check(code);
     }
+
+    /// `logging.Handler.__init__` only sets up the handler's own state.
+    #[test]
+    fn test_logging_handler_stays_safe() {
+        let code = r#"
+import logging
+
+handler = logging.Handler()
+"#;
+        check(code);
+    }
 }

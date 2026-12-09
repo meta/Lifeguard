@@ -279,7 +279,8 @@ class Handler(Filterer):
     formatter: Formatter | None  # undocumented
     lock: threading.Lock | None  # undocumented
     name: str | None  # undocumented
-    def __init__(self, level: _Level = 0) -> None: ...
+    def __init__(self, level: _Level = 0) -> None:
+        no_effects()
     def get_name(self) -> str: ...  # undocumented
     def set_name(self, name: str) -> None: ...  # undocumented
     def createLock(self) -> None: ...
