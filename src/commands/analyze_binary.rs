@@ -85,26 +85,37 @@ pub fn run(args: AnalyzeBinaryArgs) -> Result<()> {
         "no cache paths or source DBs provided"
     );
 
-    let mut caches: Vec<LibraryCache> = time("Loading caches", || {
-        cache_paths
-            .par_iter()
-            .map(|p| {
-                info!("Loading cache from {}", p.display());
-                LibraryCache::read_from_file(p)
-            })
-            .collect::<Result<Vec<_>>>()
-    })?;
-
     let python_version = parse_python_version(&args.python_version)?;
-    // One analysis per DB, as its map action would run, so the reduce merges two DBs that
-    // define one module exactly as it merges their caches.
-    for db_path in &args.source_dbs {
-        info!("Analyzing source db {}", db_path.display());
-        let src_map = source_map::load_source_map(db_path)?;
-        caches.push(time("Analyzing source db", || {
-            build_cache(src_map, python_version)
-        })?);
-    }
+    let (loaded, analyzed) = rayon::join(
+        || {
+            time("Loading caches", || {
+                cache_paths
+                    .par_iter()
+                    .map(|p| {
+                        info!("Loading cache from {}", p.display());
+                        LibraryCache::read_from_file(p)
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+        },
+        // One analysis per DB, as its map action would run, so the reduce merges two DBs that
+        // define one module exactly as it merges their caches.
+        || {
+            args.source_dbs
+                .iter()
+                .map(|db_path| {
+                    info!("Analyzing source db {}", db_path.display());
+                    let src_map = source_map::load_source_map(db_path)?;
+                    time("Analyzing source db", || {
+                        build_cache(src_map, python_version)
+                    })
+                })
+                .collect::<Result<Vec<_>>>()
+        },
+    );
+    let mut caches = loaded?;
+    caches.extend(analyzed?);
+
     let workspace = time("Preparing reduce workspace", || {
         ReduceWorkspace::merge(caches, python_version)
     })?;
