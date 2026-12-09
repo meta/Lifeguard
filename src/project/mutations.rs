@@ -257,7 +257,7 @@ impl ProjectInfo {
             Vec<(ModuleName, MutationCandidate)>,
             Vec<(ModuleName, ForwardedParam)>,
         );
-        let (mut flat_candidates, flat_forwarded): Flat = self
+        let (mut flat_candidates, mut flat_forwarded): Flat = self
             .effect_table
             .par_iter()
             .fold(
@@ -269,20 +269,22 @@ impl ProjectInfo {
                         let EffectData::Call(ref call_data) = eff.data else {
                             continue;
                         };
-                        let wants_candidate = call_data.has_unsafe_args();
+                        // A call already reaching a known mutated parameter was
+                        // reported by the map; a candidate would report it twice.
+                        let wants_candidate =
+                            call_data.has_unsafe_args() && !self.call_mutates_imported_arg(eff);
                         let wants_forwarding = forwarding == CollectForwarding::Yes
                             && call_data.has_forwarded_params();
                         if !wants_candidate && !wants_forwarding {
                             continue;
                         }
                         for (callee, arg_offset) in self.callees(eff) {
-                            // Already a known mutator here, so the map step applied it.
-                            // A callee merely defined here is settled too when no
-                            // forwarding is collected: only the incremental path can
-                            // still learn it mutates, through a hop in another library.
-                            if self.mutated_params.contains_key(&callee)
-                                || (forwarding == CollectForwarding::No
-                                    && self.functions.contains_key(&callee))
+                            // Whole-program settles every callee defined here. The
+                            // incremental path cannot: a hop in another library may
+                            // still add parameters, even to a known mutator.
+                            if forwarding == CollectForwarding::No
+                                && (self.mutated_params.contains_key(&callee)
+                                    || self.functions.contains_key(&callee))
                             {
                                 continue;
                             }
@@ -362,6 +364,15 @@ impl ProjectInfo {
                 },
             );
 
+        if forwarding == CollectForwarding::Yes {
+            let growable = self.growable_functions(&flat_forwarded);
+            let settled = |callee: &ModuleName| {
+                self.functions.contains_key(callee) && !growable.contains(callee)
+            };
+            flat_forwarded.retain(|(_, record)| !settled(&record.callee));
+            flat_candidates.retain(|(_, candidate)| !settled(&candidate.callee));
+        }
+
         // Reduce-time application is order-sensitive, so sort to keep the sequence
         // independent of how the parallel collection happened to interleave. The
         // forwarded records are not sorted: the fixpoint that reads them decides
@@ -372,6 +383,31 @@ impl ProjectInfo {
             candidates: group_by_module(flat_candidates),
             forwarded_params: group_by_module(flat_forwarded),
         }
+    }
+
+    /// Local functions whose mutated parameters the reduce can still extend: those
+    /// forwarding into a callee this library cannot resolve, directly or via others.
+    fn growable_functions(
+        &self,
+        forwarded: &[(ModuleName, ForwardedParam)],
+    ) -> AHashSet<ModuleName> {
+        let mut callers: AHashMap<ModuleName, Vec<ModuleName>> = AHashMap::new();
+        let mut worklist = Vec::new();
+        for (module, record) in forwarded {
+            let caller = module.append_str(record.function.as_str());
+            if self.functions.contains_key(&record.callee) {
+                callers.entry(record.callee).or_default().push(caller);
+            } else {
+                worklist.push(caller);
+            }
+        }
+        let mut growable = AHashSet::default();
+        while let Some(function) = worklist.pop() {
+            if growable.insert(function) {
+                worklist.extend(callers.get(&function).into_iter().flatten().copied());
+            }
+        }
+        growable
     }
 
     /// Resolve the enclosing module and scope-local caller name for `scope`, together with the

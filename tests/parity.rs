@@ -268,6 +268,82 @@ mod tests {
         ]);
     }
 
+    /// `forward` already mutates `x` locally, which must not stop its callers'
+    /// forwarding into `y` reaching the reduce, where `sinklib` is visible.
+    const PARTLY_LOCAL_MUTATOR: &str = r#"
+        from sinklib import sink
+
+        def mutate(x):
+            x.attr = 1
+
+        def forward(x, y):
+            mutate(x)
+            sink(y)
+
+        def outer(b):
+            forward({}, b)
+    "#;
+
+    #[test]
+    fn forwarding_into_a_partly_local_mutator_agrees() {
+        let other = r#"
+            VALUE = 1
+        "#;
+        let sinklib = r#"
+            def sink(x):
+                x.attr = 1
+        "#;
+        let app = r#"
+            import other
+            from implib import outer
+
+            outer(other)
+        "#;
+        assert_paths_agree_sharded(&[
+            ("other", other),
+            ("sinklib", sinklib),
+            ("implib", PARTLY_LOCAL_MUTATOR),
+            ("app", app),
+        ]);
+    }
+
+    #[test]
+    fn module_scope_call_into_a_partly_local_mutator_agrees() {
+        let other = r#"
+            VALUE = 1
+        "#;
+        let sinklib = r#"
+            def sink(x):
+                x.attr = 1
+        "#;
+        let app = r#"
+            import other
+            from implib import forward
+
+            forward({}, other)
+        "#;
+        let modules = [
+            ("other", other),
+            ("sinklib", sinklib),
+            ("implib", PARTLY_LOCAL_MUTATOR),
+            ("app", app),
+        ];
+        let options = verbose_test_options();
+        let whole_program = run_whole_program_path(&modules[..], &options);
+        // `app` shares `implib`'s library, so the call is a candidate, not a
+        // forwarding record.
+        let split = run_incremental_analysis_on_groups(
+            &[
+                vec![modules[0]],
+                vec![modules[1]],
+                vec![modules[2], modules[3]],
+            ],
+            CacheDelivery::Serialized,
+            &options,
+        );
+        assert_analyses_agree("`app` beside `implib`", &whole_program, &split);
+    }
+
     #[test]
     fn assigned_alias_direct_call_agrees() {
         // The alias is callable in both paths, so both must see that calling it
