@@ -33,6 +33,34 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn test_symlinked_module_is_named_by_its_link() {
+        let tmp = populate_temp_dir(&[("pkg/__init__.py", ""), ("pkg/real.py", "")]);
+        std::os::unix::fs::symlink("real.py", tmp.path().join("pkg/alias.py")).unwrap();
+
+        let (build_map, _) = build_source_db(tmp.path(), None, default_python_version()).unwrap();
+        assert_eq!(
+            keys(&build_map),
+            BTreeSet::from(["pkg/__init__.py", "pkg/alias.py", "pkg/real.py"]),
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_symlink_out_of_input_dir_is_seeded() {
+        let tmp = populate_temp_dir(&[("proj/pkg/__init__.py", ""), ("other/ext.py", "")]);
+        let link = tmp.path().join("proj/pkg/ext.py");
+        std::os::unix::fs::symlink(tmp.path().join("other/ext.py"), link).unwrap();
+
+        let (build_map, _) =
+            build_source_db(&tmp.path().join("proj"), None, default_python_version()).unwrap();
+        assert_eq!(
+            keys(&build_map),
+            BTreeSet::from(["pkg/__init__.py", "pkg/ext.py"])
+        );
+    }
+
     #[test]
     fn test_skips_non_identifier_names() {
         let tmp = populate_temp_dir(&[

@@ -12,7 +12,6 @@
 //! Shared by the `gen-source-db` and `run-tree` subcommands.
 
 use std::collections::BTreeMap;
-use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::path::Path;
 use std::path::PathBuf;
@@ -317,7 +316,6 @@ pub fn build_source_db(
     }
 
     let mut build_map = BTreeMap::new();
-    let mut visited = HashSet::new();
     let mut queue = VecDeque::new();
 
     // Seed the queue with all .py files under input_dir, skipping directories
@@ -342,18 +340,11 @@ pub fn build_source_db(
                     .is_some_and(is_valid_python_identifier)
         })
     {
-        if let Ok(full_path) = entry.path().canonicalize() {
-            if visited.insert(full_path.clone()) {
-                let rel_path = full_path
-                    .strip_prefix(&input_dir)
-                    .context("file resolved to a path outside of input_dir")?;
-                build_map.insert(
-                    build_source_db_key(rel_path),
-                    full_path.to_string_lossy().into_owned(),
-                );
-                queue.push_back(full_path);
-            }
-        }
+        let rel_path = entry
+            .path()
+            .strip_prefix(&input_dir)
+            .context("walked a path outside of input_dir")?;
+        add_source(&mut build_map, &mut queue, rel_path, entry.path());
     }
 
     let seed_count = build_map.len();
@@ -378,36 +369,48 @@ pub fn build_source_db(
             let Some(resolved) = resolve_import(&roots, &module_name) else {
                 continue;
             };
-            let Ok(resolved) = resolved.canonicalize() else {
-                continue;
-            };
-            // A visited file's parent packages were queued with it (or seeded by the walk).
-            if visited.contains(&resolved) {
-                continue;
-            }
             // Most-specific root first: site_packages may be a subdirectory of input_dir.
             let Some(root) = roots.iter().rev().find(|root| resolved.starts_with(root)) else {
                 continue;
             };
+            let under_root = |path: &Path| {
+                path.strip_prefix(root)
+                    .expect("should be under the root it was found in")
+                    .to_path_buf()
+            };
+            // A known module's parent packages were queued with it (or seeded by the walk).
+            if build_map.contains_key(&build_source_db_key(&under_root(&resolved))) {
+                continue;
+            }
             let mut found = parent_package_inits(root, &resolved);
             found.push(resolved);
             for path in found {
-                if !visited.insert(path.clone()) {
-                    continue;
-                }
-                let rel_key = path
-                    .strip_prefix(root)
-                    .expect("should be under the root it was found in");
-                build_map.insert(
-                    build_source_db_key(rel_key),
-                    path.to_string_lossy().into_owned(),
-                );
-                queue.push_back(path);
+                add_source(&mut build_map, &mut queue, &under_root(&path), &path);
             }
         }
     }
 
     Ok((build_map, seed_count))
+}
+
+/// Record the module at `rel_path` unless known, and queue `path` to follow its imports. It is
+/// named by its own path: Python imports `pkg/alias.py -> real.py` as a module of its own.
+fn add_source(
+    build_map: &mut BTreeMap<String, String>,
+    queue: &mut VecDeque<PathBuf>,
+    rel_path: &Path,
+    path: &Path,
+) {
+    let key = build_source_db_key(rel_path);
+    if build_map.contains_key(&key) {
+        return;
+    }
+    // A dangling symlink provides no module.
+    let Ok(full_path) = path.canonicalize() else {
+        return;
+    };
+    build_map.insert(key, full_path.to_string_lossy().into_owned());
+    queue.push_back(path.to_path_buf());
 }
 
 /// Convert a `build_map` (as produced by [`build_source_db`]) into a
