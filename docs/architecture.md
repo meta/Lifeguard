@@ -43,7 +43,10 @@ omitted. `ProjectInfo::new` is implemented in `builder`, while its data type liv
 not depend on construction.
 
 `dispatch` keeps syntactic constructor/argument candidates separate from resolved
-callable/MRO lookup. `analysis::finalize_safety_map` consumes the store's tuple and moves
+callable/MRO lookup. Constructor verdicts use the resolved side: each `__new__`,
+`__init__` and `__post_init__` is looked up through the MRO, so a subclass runs the one it
+inherits; within one library only, since the map phase cannot see a base in another.
+`analysis::finalize_safety_map` consumes the store's tuple and moves
 callable verdicts into module-local maps only for incremental output, resolving cached
 mutated parameters there. Whole-program resolution precedes eager diagnostics and does
 not embed these callable maps in output. The `function_safety` map remains shared with
