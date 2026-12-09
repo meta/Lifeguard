@@ -50,4 +50,38 @@ mod tests {
         // `bar` doesn't.
         assert_eq!(modules, BTreeSet::from(["main", "foo"]));
     }
+
+    /// `collections` binds `abc` itself from 3.13 (gh-125245); before that, reading
+    /// `collections.abc` needs something to have imported the submodule.
+    #[test]
+    fn test_collections_abc_is_an_attribute_from_3_13() {
+        let implicit_imports = |version: &str| {
+            let tmp = populate_temp_dir(&[(
+                "proj/m.py",
+                "import collections\nx = collections.abc.Mapping\n",
+            )]);
+            let proj = tmp.path().join("proj");
+            let output = tmp.path().join("out.json");
+            let verbose = tmp.path().join("verbose.txt");
+            let args = RunTreeArgs::try_parse_from([
+                "run-tree",
+                proj.to_str().unwrap(),
+                output.to_str().unwrap(),
+                "--verbose-output",
+                verbose.to_str().unwrap(),
+                "--python-version",
+                version,
+            ])
+            .unwrap();
+            run(args).unwrap();
+            let value: Value = serde_json::from_str(&fs::read_to_string(&output).unwrap()).unwrap();
+            value["IMPLICIT_IMPORTS"]["m"].clone()
+        };
+        assert_eq!(
+            implicit_imports("3.12"),
+            serde_json::json!(["collections.abc"])
+        );
+        assert_eq!(implicit_imports("3.13"), Value::Null, "3.13 binds `abc`");
+        assert_eq!(implicit_imports("3.14"), Value::Null, "3.14 binds `abc`");
+    }
 }

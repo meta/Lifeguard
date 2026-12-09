@@ -21,6 +21,10 @@ if sys.version_info >= (3, 10):
 else:
     from _collections_abc import *
 
+if sys.version_info >= (3, 13):
+    # `collections/__init__.py` binds the submodule itself (gh-125245).
+    import _collections_abc as abc
+
 __all__ = ["ChainMap", "Counter", "OrderedDict", "UserDict", "UserList", "UserString", "defaultdict", "deque", "namedtuple"]
 
 _S = TypeVar("_S")
