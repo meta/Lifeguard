@@ -13,6 +13,7 @@ use clap::Parser;
 use pyrefly_python::module_name::ModuleName;
 use tracing::info;
 
+use crate::commands::install_rayon_pool;
 use crate::commands::write_json_pretty;
 use crate::runner::DEFAULT_PYTHON_VERSION;
 use crate::runner::Options;
@@ -63,6 +64,23 @@ pub struct AnalyzeArgs {
     pub python_version: String,
 }
 
+/// Modules per worker thread. Past this width, more threads add CPU but not speed.
+const MODULES_PER_THREAD: usize = 512;
+
+/// Pool bounds: small programs still parse in parallel; past the cap, wall time stops improving.
+const MIN_THREADS: usize = 8;
+const MAX_THREADS: usize = 64;
+
+/// Threads for a whole-program analysis of `modules` on a host with `available` cores.
+///
+/// Rayon's default pool is one thread per core, and thousands of analyses share a
+/// build machine, so threads past the program's useful width are pure contention.
+fn pool_size(modules: usize, available: usize) -> usize {
+    (modules / MODULES_PER_THREAD)
+        .clamp(MIN_THREADS, MAX_THREADS)
+        .min(available)
+}
+
 pub fn run(args: AnalyzeArgs) -> Result<()> {
     let timer = ProcessTimer::new();
 
@@ -75,8 +93,14 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
 
     info!("Loading source db from {}", db_path.display());
 
-    let src_map = time("Loading source db", || {
-        source_map::load_source_map(&db_path)
+    let src_map = time("Loading source db", || -> Result<_> {
+        // Sized before the first parallel iterator, so parsing stays serial here.
+        let raw = source_map::load_raw_source_map(&db_path)?;
+        let available = std::thread::available_parallelism().map_or(1, |n| n.get());
+        install_rayon_pool(pool_size(raw.len(), available));
+        Ok(time("  Resolving source map", || {
+            source_map::resolve_source_map(raw)
+        }))
     })?;
 
     let root_dir = match args.root_dir {
@@ -116,4 +140,34 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
     println!("Output written to {}", output_path.display());
     timer.report_finish();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn width_tracks_program_size() {
+        assert_eq!(
+            pool_size(16 * 1024, 192),
+            32,
+            "16Ki modules / 512 per thread"
+        );
+    }
+
+    #[test]
+    fn small_program_gets_the_floor() {
+        assert_eq!(pool_size(1_500, 192), MIN_THREADS);
+    }
+
+    #[test]
+    fn large_program_is_capped() {
+        assert_eq!(pool_size(500_000, 192), MAX_THREADS);
+    }
+
+    #[test]
+    fn host_width_wins_over_the_floor() {
+        assert_eq!(pool_size(1_500, 4), 4);
+        assert_eq!(pool_size(500_000, 4), 4);
+    }
 }
