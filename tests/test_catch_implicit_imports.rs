@@ -912,6 +912,45 @@ mod tests {
     }
 
     #[test]
+    fn test_no_error_submodule_name_bound_by_package_assignment() {
+        // `collections` does this with `abc = _collections_abc`: the package binds the
+        // attribute itself, so reading it never depends on the submodule being imported.
+        let __main__ = r#"
+            import pkg
+            pkg.sub.X
+        "#;
+        let modules = vec![
+            ("__main__", __main__),
+            ("pkg", "import _impl\nsub = _impl"),
+            ("pkg.sub", "X = 1"),
+            ("_impl", "X = 2"),
+        ];
+
+        let implicit_imports = Vec::new();
+        check_errors_and_implicit_imports(modules, implicit_imports);
+    }
+
+    #[test]
+    fn test_error_submodule_name_bound_only_inside_package_function() {
+        let __main__ = r#"
+            import pkg
+            pkg.sub.X
+        "#;
+        let pkg_init = r#"
+            def setup():
+                sub = 1
+        "#;
+        let modules = vec![
+            ("__main__", __main__),
+            ("pkg", pkg_init),
+            ("pkg.sub", "X = 1"),
+        ];
+
+        let implicit_imports = vec![("__main__", vec!["pkg.sub"])];
+        check_errors_and_implicit_imports(modules, implicit_imports);
+    }
+
+    #[test]
     fn test_error_import_is_nested_and_uncalled() {
         // We should report this implicit import because import foo.bar.baz remains lazy.
         let __main__ = r#"

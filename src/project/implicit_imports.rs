@@ -13,6 +13,8 @@ use std::sync::LazyLock;
 use pyrefly_python::module_name::ModuleName;
 use rayon::prelude::*;
 
+use crate::exports::Attribute;
+use crate::exports::Exports;
 use crate::hasher::AHashMap;
 use crate::hasher::AHashSet;
 use crate::hasher::HashMapExt;
@@ -33,6 +35,20 @@ struct ImplicitImportContext<'a> {
     additional_called_imports: &'a AdditionalCalledImports,
     init_module_map: &'a HashMap<ModuleName, ModuleName>,
     import_graph: &'a ImportGraph,
+    exports: &'a Exports,
+    /// `pkg.name` for each name a source package defines at module scope.
+    package_definitions: &'a AHashSet<ModuleName>,
+}
+
+impl ImplicitImportContext<'_> {
+    /// Whether `pkg.name` is a name `pkg` binds at module scope, by definition or import.
+    /// Reading one is an attribute access, whatever submodule shares the name.
+    fn package_binds(&self, name: &ModuleName) -> bool {
+        self.package_definitions.contains(name)
+            || self
+                .exports
+                .is_re_export(&Attribute::from_module_name(name))
+    }
 }
 
 /// Compute side-effect imports: module-level imports never accessed in any scope.
@@ -370,14 +386,22 @@ fn compute_implicit_imports_for_module(
         .values()
         .flatten()
         .filter(|imp| {
-            !non_implicit_imports.contains(imp) && !PYTHON_STARTUP_SUBMODULES.contains(imp)
+            !non_implicit_imports.contains(imp)
+                && !PYTHON_STARTUP_SUBMODULES.contains(imp)
+                && !ctx.package_binds(imp)
         })
         .copied()
         .collect()
 }
 
-pub(super) fn compute_implicit_imports(analysis_map: &mut AnalysisMap, import_graph: &ImportGraph) {
+pub(super) fn compute_implicit_imports(
+    analysis_map: &mut AnalysisMap,
+    import_graph: &ImportGraph,
+    exports: &Exports,
+) {
     let init_module_map = build_init_module_map(analysis_map);
+    let package_definitions: AHashSet<ModuleName> =
+        exports.package_definitions().iter().copied().collect();
 
     // we need this so we know when a module is loaded through an imported function call
     // we can't modify analysis_map again so using a global map
@@ -388,6 +412,8 @@ pub(super) fn compute_implicit_imports(analysis_map: &mut AnalysisMap, import_gr
         additional_called_imports: &additional_called_imports,
         init_module_map: &init_module_map,
         import_graph,
+        exports,
+        package_definitions: &package_definitions,
     };
 
     // Collect implicit imports for each module in parallel

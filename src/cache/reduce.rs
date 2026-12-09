@@ -817,6 +817,53 @@ impl LibraryCache {
 
     /// Resolve missing imports against the merged cache and selectively clear
     /// false errors using per-function safety verdicts.
+    /// The implicit imports that name something their package binds at module scope.
+    /// Sequential: the probe is a few milliseconds, less than waking the thread pool.
+    fn package_bound_implicit_imports(
+        &self,
+        re_exports: &[CachedReExport],
+    ) -> AHashSet<ModuleName> {
+        let candidates: AHashSet<ModuleName> = self
+            .modules
+            .iter()
+            .filter_map(|module| match &module.safety {
+                CachedSafety::Ok(safety) => Some(&safety.implicit_imports),
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .collect();
+        let mut by_package_str: AHashMap<&str, AHashMap<&str, ModuleName>> = AHashMap::new();
+        for candidate in &candidates {
+            if let Some((package, attr)) = candidate.as_str().rsplit_once('.') {
+                by_package_str
+                    .entry(package)
+                    .or_default()
+                    .insert(attr, *candidate);
+            }
+        }
+        // Interned once per package, so the scan below hashes pointers rather than strings.
+        let by_package: AHashMap<ModuleName, AHashMap<&str, ModuleName>> = by_package_str
+            .into_iter()
+            .map(|(package, attrs)| (ModuleName::from_str(package), attrs))
+            .collect();
+        re_exports
+            .iter()
+            .filter_map(|r| {
+                by_package
+                    .get(&r.exported_module)?
+                    .get(r.exported_attr.as_str())
+                    .copied()
+            })
+            .chain(
+                self.package_definitions
+                    .iter()
+                    .filter(|d| candidates.contains(d))
+                    .copied(),
+            )
+            .collect()
+    }
+
     fn resolve_cross_library_errors(
         &mut self,
         merged: MergedClassFacts,
@@ -880,12 +927,19 @@ impl LibraryCache {
                 .map(|m| (m.name, std::mem::take(&mut m.function_safety)))
                 .collect();
 
+        // A library's map only sees its own packages' bindings; the merged cache has all of them.
+        let package_bindings = self.package_bound_implicit_imports(&exports.re_exports);
         let resolved_by_module: AHashMap<ModuleName, AHashSet<ModuleName>> = self
             .modules
             .par_iter_mut()
             .filter_map(|module| {
                 if let CachedSafety::Ok(ref mut safety) = module.safety {
                     dedupe_implicit_imports(&mut safety.implicit_imports);
+                    if !package_bindings.is_empty() {
+                        safety
+                            .implicit_imports
+                            .retain(|imp| !package_bindings.contains(imp));
+                    }
                 }
 
                 let from_ambiguous = ambiguous_resolved.get(&module.name);

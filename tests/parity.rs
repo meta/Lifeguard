@@ -194,6 +194,21 @@ mod tests {
         ]);
     }
 
+    /// Verbose, so the comparison covers implicit imports: the packages that bind
+    /// `sub` and the module reading `pkg.sub` land in different libraries.
+    #[test]
+    fn submodule_name_bound_by_package_agrees() {
+        let fixture: &[(&str, &str)] = &[
+            ("app", "import pkg, pkg2\nV = pkg.sub.X + pkg2.sub.X"),
+            ("pkg", "import _impl\nsub = _impl"),
+            ("pkg.sub", "X = 1"),
+            ("pkg2", "import _impl as sub"),
+            ("pkg2.sub", "X = 3"),
+            ("_impl", "X = 2"),
+        ];
+        assert_paths_agree_sharded_with_options(fixture, &verbose_test_options());
+    }
+
     #[test]
     fn module_scope_side_effects_agree() {
         let plain = r#"

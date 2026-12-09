@@ -196,7 +196,7 @@ pub fn analyze_all(
     });
 
     time("  Getting implicit imports", || {
-        compute_implicit_imports(&mut analysis_map, import_graph)
+        compute_implicit_imports(&mut analysis_map, import_graph, exports)
     });
     (analysis_map, parse_errors)
 }
