@@ -246,6 +246,12 @@ class Logger(Filterer):
         no_effects()
 
     def removeHandler(self, hdlr: Handler) -> None: ...
+    # A filter on a named logger is process-wide state keyed by name,
+    # so deferring the installer changes what gets logged.
+    def addFilter(self, filter: _FilterType) -> None:
+        unsafe()
+    def removeFilter(self, filter: _FilterType) -> None:
+        unsafe()
     def findCaller(self, stack_info: bool = False, stacklevel: int = 1) -> tuple[str, int, str, str | None]: ...
     def handle(self, record: LogRecord) -> None: ...
     def makeRecord(
