@@ -35,11 +35,11 @@ mod tests {
         let dir = tmp.path();
         let setup_db = write_db(dir, "setup_db.json", &["setup.py"]);
         let app_db = write_db(dir, "app_db.json", &["config.py", "main.py"]);
-        let setup_cache = analyze_library(dir, &setup_db, "setup.bin");
-        let app_cache = analyze_library(dir, &app_db, "app.bin");
+        let setup_cache = write_cache(dir, &setup_db, "setup.bin");
+        let app_cache = write_cache(dir, &app_db, "app.bin");
 
-        let from_caches = analyze_binary(dir, &[&setup_cache, &app_cache], &[]);
-        let from_source_db = analyze_binary(dir, &[&setup_cache], &[&app_db]);
+        let from_caches = reduce(dir, &[&setup_cache, &app_cache], &[]);
+        let from_source_db = reduce(dir, &[&setup_cache], &[&app_db]);
 
         assert_eq!(from_source_db, from_caches);
         let eligible = from_caches["LAZY_ELIGIBLE"].as_object().unwrap();
@@ -59,12 +59,12 @@ mod tests {
         let dir = tmp.path();
         let setup_db = write_db(dir, "setup_db.json", &["setup.py"]);
         let app_db = write_db(dir, "app_db.json", &["config.py", "main.py"]);
-        let setup_cache = analyze_library(dir, &setup_db, "setup.bin");
-        let app_cache = analyze_library(dir, &app_db, "app.bin");
+        let setup_cache = write_cache(dir, &setup_db, "setup.bin");
+        let app_cache = write_cache(dir, &app_db, "app.bin");
 
         assert_eq!(
-            analyze_binary(dir, &[], &[&setup_db, &app_db]),
-            analyze_binary(dir, &[&setup_cache, &app_cache], &[]),
+            reduce(dir, &[], &[&setup_db, &app_db]),
+            reduce(dir, &[&setup_cache, &app_cache], &[]),
         );
     }
 
@@ -81,10 +81,10 @@ mod tests {
             let unsafe_db = write_db_entries(dir, "unsafe_db.json", &[("pkg.py", "unsafe/pkg.py")]);
             let safe_db =
                 write_db_entries(dir, "safe_db.json", &[(second_key, "safe/pkg/__init__.py")]);
-            let unsafe_cache = analyze_library(dir, &unsafe_db, "unsafe.bin");
-            let safe_cache = analyze_library(dir, &safe_db, "safe.bin");
+            let unsafe_cache = write_cache(dir, &unsafe_db, "unsafe.bin");
+            let safe_cache = write_cache(dir, &safe_db, "safe.bin");
 
-            let from_caches = analyze_binary(dir, &[&unsafe_cache, &safe_cache], &[]);
+            let from_caches = reduce(dir, &[&unsafe_cache, &safe_cache], &[]);
             assert!(
                 from_caches["LOAD_IMPORTS_EAGERLY"]
                     .as_array()
@@ -93,7 +93,7 @@ mod tests {
                 "{second_key}: the exec() definition makes pkg load eagerly"
             );
             assert_eq!(
-                analyze_binary(dir, &[], &[&unsafe_db, &safe_db]),
+                reduce(dir, &[], &[&unsafe_db, &safe_db]),
                 from_caches,
                 "{second_key}"
             );
@@ -101,15 +101,16 @@ mod tests {
     }
 
     #[test]
-    fn a_source_db_alone_needs_no_cache_manifest_entries() {
+    fn a_failing_source_db_is_named_in_the_error() {
         let tmp = populate_temp_dir(FILES);
         let dir = tmp.path();
-        let all_db = write_db(dir, "all_db.json", &["setup.py", "config.py", "main.py"]);
-        let all_cache = analyze_library(dir, &all_db, "all.bin");
+        let missing = path(&dir.join("missing_db.json")).to_owned();
 
-        assert_eq!(
-            analyze_binary(dir, &[], &[&all_db]),
-            analyze_binary(dir, &[&all_cache], &[]),
+        let err = analyze_binary::run(reduce_args(dir, &[], &[&missing]))
+            .expect_err("a missing source DB should fail the reduce");
+        assert!(
+            format!("{err:#}").contains(&missing),
+            "the error should name {missing}: {err:#}"
         );
     }
 
@@ -129,7 +130,7 @@ mod tests {
         path(&db).to_owned()
     }
 
-    fn analyze_library(dir: &Path, db: &str, cache: &str) -> String {
+    fn write_cache(dir: &Path, db: &str, cache: &str) -> String {
         let cache = path(&dir.join(cache)).to_owned();
         analyze_library::run(
             AnalyzeLibraryArgs::try_parse_from(["analyze-library", db, &cache]).unwrap(),
@@ -138,7 +139,12 @@ mod tests {
         cache
     }
 
-    fn analyze_binary(dir: &Path, caches: &[&str], source_dbs: &[&str]) -> Value {
+    fn reduce(dir: &Path, caches: &[&str], source_dbs: &[&str]) -> Value {
+        analyze_binary::run(reduce_args(dir, caches, source_dbs)).unwrap();
+        serde_json::from_str(&fs::read_to_string(dir.join("output.json")).unwrap()).unwrap()
+    }
+
+    fn reduce_args(dir: &Path, caches: &[&str], source_dbs: &[&str]) -> AnalyzeBinaryArgs {
         let manifest = dir.join("manifest.txt");
         fs::write(&manifest, caches.join("\n")).unwrap();
         let output = dir.join("output.json");
@@ -152,8 +158,7 @@ mod tests {
         for db in source_dbs {
             args.extend(["--source-db", db]);
         }
-        analyze_binary::run(AnalyzeBinaryArgs::try_parse_from(args).unwrap()).unwrap();
-        serde_json::from_str(&fs::read_to_string(&output).unwrap()).unwrap()
+        AnalyzeBinaryArgs::try_parse_from(args).unwrap()
     }
 
     fn path(path: &Path) -> &str {

@@ -9,6 +9,7 @@ use std::io;
 use std::io::Write;
 use std::path::PathBuf;
 
+use anyhow::Context;
 use anyhow::Result;
 use clap::ArgAction;
 use clap::Parser;
@@ -105,10 +106,13 @@ pub fn run(args: AnalyzeBinaryArgs) -> Result<()> {
                 .iter()
                 .map(|db_path| {
                     info!("Analyzing source db {}", db_path.display());
-                    let src_map = source_map::load_source_map(db_path)?;
-                    time("Analyzing source db", || {
-                        build_cache(src_map, python_version)
-                    })
+                    source_map::load_source_map(db_path)
+                        .and_then(|src_map| {
+                            time("Analyzing source db", || {
+                                build_cache(src_map, python_version)
+                            })
+                        })
+                        .with_context(|| format!("source db {}", db_path.display()))
                 })
                 .collect::<Result<Vec<_>>>()
         },
