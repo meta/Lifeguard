@@ -13,7 +13,7 @@ AST parsing is on-demand — modules are parsed as needed during import graph co
 
 ### How It Fits Together
 
-- `source_map.rs` loads the source DB and provides the `ModuleProvider` trait for on-demand parsing
+- `source_map.rs` loads the source DB and provides the `ModuleProvider` trait for on-demand parsing. Entries with a dot in a path component (`a.b/c.py`) are skipped, since no import reaches them, and equal-priority ties resolve by path
 - `imports.rs` builds the `ImportGraph` and collects `Exports` in a single pass over all modules
 - `project.rs` exposes the whole-project analysis API; `project/analysis.rs` dispatches parallel per-module analysis and finalizes safety, `project/builder.rs` constructs immutable `ProjectInfo` facts, and the other `project/` submodules compute imports and safety verdicts
 - `output/policy.rs` walks the import graph to build the final `LifeGuardOutput` (lazy_eligible dict, lazy_ineligible set, load_imports_eagerly set)
