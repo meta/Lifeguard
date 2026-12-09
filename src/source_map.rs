@@ -561,6 +561,35 @@ mod tests {
 
     use super::*;
 
+    /// `_has_lifeguard_sources` in `buck2/prelude/python/python_library.bzl` copies this
+    /// rule to skip libraries whose cache is always empty: change the two together.
+    #[test]
+    fn only_py_files_and_thrift_types_stubs_feed_a_library_cache() {
+        // (destination, backing file): the backing file's extension decides `.py` vs `.pyi`,
+        // the destination names the module.
+        let resolve = |entries: &[(&str, &str)]| {
+            let raw: RawSourceMap = entries
+                .iter()
+                .map(|(dest, file)| ((*dest).to_owned(), PathBuf::from(file)))
+                .collect();
+            let map = resolve_source_map(raw);
+            !map.modules.is_empty() || !map.thrift_stubs.is_empty()
+        };
+        let same = |path| (path, path);
+
+        assert_eq!(THRIFT_GENERATED_STUB_SUFFIXES, [".types"]);
+        assert!(resolve(&[same("pkg/mod.py")]));
+        assert!(resolve(&[same("pkg/types.pyi")]));
+        assert!(resolve(&[same("pkg/types/__init__.pyi")]));
+        assert!(resolve(&[("pkg/renamed.pyi", "renamed.py")]));
+        assert!(!resolve(&[("pkg/renamed.py", "renamed.pyi")]));
+        assert!(!resolve(&[
+            same("pkg/handwritten.pyi"),
+            same("pkg/data.json"),
+            same("pkg/ext.so"),
+        ]));
+    }
+
     fn resolve_case_helper(
         entries: Vec<(&str, &str)>,
         expected_count: usize,
