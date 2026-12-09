@@ -286,14 +286,18 @@ mod tests {
     }
 
     #[test]
-    fn a_cycle_among_unsettled_nodes_terminates() {
-        // Callers are expected to settle cycle members first. If they do not, the
-        // back edge is ignored rather than looping, and every node still appears
-        // exactly once.
-        let levels = levels(3, &[(0, 1), (1, 2), (2, 0)]);
-        let mut nodes: Vec<u32> = levels.into_iter().flatten().collect();
-        nodes.sort();
-        assert_eq!(nodes, vec![0, 1, 2]);
+    fn dependency_levels_ignore_back_edges_but_keep_other_dependencies() {
+        assert_eq!(
+            levels(3, &[(0, 1), (1, 2), (2, 0)]),
+            vec![vec![2], vec![1], vec![0]],
+        );
+
+        // The cycle still waits for leaf 3, and caller 4 waits for node 0.
+        let edges = [(0, 1), (1, 2), (2, 0), (2, 3), (4, 0)];
+        assert_eq!(
+            levels(5, &edges),
+            vec![vec![3], vec![2], vec![1], vec![0], vec![4]],
+        );
     }
 
     #[test]
