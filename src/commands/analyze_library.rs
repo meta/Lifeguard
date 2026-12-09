@@ -15,6 +15,7 @@ use tracing::warn;
 
 use crate::cache::LibraryCache;
 use crate::commands::install_rayon_pool;
+use crate::pyrefly::sys_info::PythonVersion;
 use crate::runner::DEFAULT_PYTHON_VERSION;
 use crate::runner::Options;
 use crate::runner::analyze_library;
@@ -101,6 +102,26 @@ fn size_rayon_pool(source_count: usize) {
 /// Rough count of bundled stubs a library pulls in; see `build_with_exports`.
 const REACHED_STUB_ESTIMATE: usize = 200;
 
+/// Analyze one library's sources into its cache.
+pub(crate) fn build_cache(
+    src_map: SourceMap,
+    python_version: PythonVersion,
+) -> Result<LibraryCache> {
+    if src_map.modules.is_empty() && src_map.thrift_stubs.is_empty() {
+        info!("Source map is empty, producing empty cache");
+        return Ok(LibraryCache::empty());
+    }
+
+    let root_dir = detect_root_dir(&src_map)?;
+    let options = Options {
+        verbose_output_path: None,
+        sorted_output: false,
+        main_module: None,
+        python_version,
+    };
+    Ok(analyze_library(src_map, &root_dir, &options)?.into_cache())
+}
+
 pub fn run(args: AnalyzeLibraryArgs) -> Result<()> {
     let timer = ProcessTimer::new();
 
@@ -123,38 +144,7 @@ pub fn run(args: AnalyzeLibraryArgs) -> Result<()> {
     })?;
 
     let python_version = parse_python_version(&args.python_version)?;
-
-    let options = Options {
-        verbose_output_path: None,
-        sorted_output: false,
-        main_module: None,
-        python_version,
-    };
-
-    let cache = if src_map.modules.is_empty() && src_map.thrift_stubs.is_empty() {
-        info!("Source map is empty, producing empty cache");
-        LibraryCache::empty()
-    } else {
-        let root_dir = detect_root_dir(&src_map)?;
-
-        let result = analyze_library(src_map, &root_dir, &options)?;
-
-        let mut cache = time("Building cache", || {
-            LibraryCache::build(
-                &result.safety_map,
-                &result.import_graph,
-                &result.exports,
-                &result.side_effect_imports,
-            )
-        });
-        cache.set_class_facts(
-            result.class_bases,
-            result.class_metaclasses,
-            result.class_properties,
-        );
-        cache.set_constructor_callees(result.constructor_callees);
-        cache
-    };
+    let cache = build_cache(src_map, python_version)?;
 
     time("Writing cache", || {
         cache.write_to_file(&args.cache_output_path)

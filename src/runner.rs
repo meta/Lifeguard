@@ -14,6 +14,7 @@ use anyhow::Result;
 use pyrefly_python::module_name::ModuleName;
 
 use crate::cache::ConstructorCallees;
+use crate::cache::LibraryCache;
 use crate::config::AnalysisConfig;
 use crate::debug::report_memory;
 use crate::imports::ImportGraph;
@@ -150,6 +151,27 @@ pub struct LibraryAnalysisFacts {
     /// Class FQN -> property field names, for resolving candidates recorded by
     /// libraries that could not see the class.
     pub class_properties: Vec<(ModuleName, Vec<String>)>,
+}
+
+impl LibraryAnalysisFacts {
+    /// The library's cache, as a map action writes it.
+    pub fn into_cache(self) -> LibraryCache {
+        let mut cache = time("Building cache", || {
+            LibraryCache::build(
+                &self.safety_map,
+                &self.import_graph,
+                &self.exports,
+                &self.side_effect_imports,
+            )
+        });
+        cache.set_class_facts(
+            self.class_bases,
+            self.class_metaclasses,
+            self.class_properties,
+        );
+        cache.set_constructor_callees(self.constructor_callees);
+        cache
+    }
 }
 
 /// Shared source indexing and AST analysis behind the public phase APIs.

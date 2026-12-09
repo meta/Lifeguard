@@ -20,12 +20,14 @@ use crate::cache::CachedSafety;
 use crate::cache::LibraryCache;
 use crate::cache::ReduceWorkspace;
 use crate::cache::ResolvedCache;
+use crate::commands::analyze_library::build_cache;
 use crate::commands::write_json;
 use crate::hasher::AHashSet;
 use crate::output::LifeGuardAnalysis;
 use crate::runner::DEFAULT_PYTHON_VERSION;
 use crate::runner::Options;
 use crate::runner::parse_python_version;
+use crate::source_map;
 use crate::tracing::ProcessTimer;
 use crate::tracing::time;
 
@@ -40,6 +42,11 @@ pub struct AnalyzeBinaryArgs {
     /// Path to a manifest file listing cache paths (one per line).
     #[arg(long = "cache-manifest")]
     pub cache_manifest: PathBuf,
+
+    /// A library's source DB, analyzed here instead of read from a cache. Saves a
+    /// separate `analyze-library` action for the library a build edits most often.
+    #[arg(long = "source-db")]
+    pub source_dbs: Vec<PathBuf>,
 
     /// Sort output keys and values for deterministic results
     #[arg(long, default_value_t = false, action = ArgAction::SetTrue)]
@@ -73,9 +80,12 @@ pub fn run(args: AnalyzeBinaryArgs) -> Result<()> {
     let mut seen = AHashSet::default();
     cache_paths.retain(|path| seen.insert(path.clone()));
 
-    anyhow::ensure!(!cache_paths.is_empty(), "no cache paths provided");
+    anyhow::ensure!(
+        !cache_paths.is_empty() || !args.source_dbs.is_empty(),
+        "no cache paths or source DBs provided"
+    );
 
-    let caches: Vec<LibraryCache> = time("Loading caches", || {
+    let mut caches: Vec<LibraryCache> = time("Loading caches", || {
         cache_paths
             .par_iter()
             .map(|p| {
@@ -86,6 +96,15 @@ pub fn run(args: AnalyzeBinaryArgs) -> Result<()> {
     })?;
 
     let python_version = parse_python_version(&args.python_version)?;
+    // One analysis per DB, as its map action would run, so the reduce merges two DBs that
+    // define one module exactly as it merges their caches.
+    for db_path in &args.source_dbs {
+        info!("Analyzing source db {}", db_path.display());
+        let src_map = source_map::load_source_map(db_path)?;
+        caches.push(time("Analyzing source db", || {
+            build_cache(src_map, python_version)
+        })?);
+    }
     let workspace = time("Preparing reduce workspace", || {
         ReduceWorkspace::merge(caches, python_version)
     })?;

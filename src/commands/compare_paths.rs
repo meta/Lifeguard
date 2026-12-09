@@ -202,19 +202,7 @@ fn run_incremental(
     options: &Options,
     compute_errors: bool,
 ) -> Result<PathResult> {
-    let result = analyze_library(src_map, root_dir, options)?;
-    let mut cache = LibraryCache::build(
-        &result.safety_map,
-        &result.import_graph,
-        &result.exports,
-        &result.side_effect_imports,
-    );
-    cache.set_class_facts(
-        result.class_bases,
-        result.class_metaclasses,
-        result.class_properties,
-    );
-    cache.set_constructor_callees(result.constructor_callees);
+    let cache = analyze_library(src_map, root_dir, options)?.into_cache();
     let resolved = time("Resolving incremental cache", || {
         ReduceWorkspace::single(cache, options.python_version).resolve(options.main_module)
     });
