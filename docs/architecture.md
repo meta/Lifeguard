@@ -11,6 +11,15 @@ The pipeline is orchestrated through `runner::process_source_map()` (shared by `
 
 AST parsing is on-demand — modules are parsed as needed during import graph construction and analysis, avoiding holding all ASTs in memory at once.
 
+### Thread pool
+
+Build machines run many analyzer actions at once, so `analyze` and `analyze-library` size the global rayon pool from the workload instead of taking one thread per core. Both size it right after the source DB is read, before any parallel work:
+
+- `analyze`: one thread per 512 modules, between 8 and 64, never more than the host has.
+- `analyze-library`: one thread per 64 modules (own sources plus ~200 reached stubs), never more than the host has.
+
+Setting `RAYON_NUM_THREADS` skips the sizing, so benchmarks can sweep pool widths.
+
 ### How It Fits Together
 
 - `source_map.rs` loads the source DB and provides the `ModuleProvider` trait for on-demand parsing. Entries with a dot in a path component (`a.b/c.py`) are skipped, since no import reaches them, and equal-priority ties resolve by path
