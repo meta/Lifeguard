@@ -29,8 +29,9 @@ pub(crate) const METACLASS_CREATION_METHODS: [&str; 2] = ["__new__", "__init__"]
 /// order `check_constructor_call` checks them: `CONSTRUCTOR_METHODS` on the
 /// metaclass (if the class has one), then the same set on the class itself.
 /// Mirrors the candidate set `ConstructorCallees` masks, so the direct and
-/// cache-backed paths dispatch to the same callees.
-/// TODO: Look up `__init__` in the MRO.
+/// cache-backed paths dispatch to the same callees. Names are syntactic;
+/// `ProjectInfo::constructor_methods` resolves them through the MRO.
+/// TODO: `iter_callees` still uses the syntactic names.
 fn constructor_method_names(
     cls_name: ModuleName,
     classes: &ClassTable,
@@ -256,11 +257,14 @@ impl ProjectInfo {
             .collect()
     }
 
+    /// The functions a constructor call to `cls_name` runs, each resolved through
+    /// the MRO, so an inherited `__init__` names the ancestor that defines it.
     pub(super) fn constructor_methods(
         &self,
         cls_name: ModuleName,
     ) -> impl Iterator<Item = ModuleName> {
         constructor_method_names(cls_name, &self.classes)
+            .map(|method| self.resolve_callable(&method).unwrap_or(method))
     }
     /// The callee a call effect dispatches to, or `None` when the project view
     /// cannot name one. A `super()` call or a class statement resolves through the

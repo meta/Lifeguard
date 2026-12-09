@@ -118,20 +118,8 @@ impl ProjectInfo {
             .par_iter()
             .flat_map_iter(|cls_name| {
                 let from = indexes[cls_name];
-                self.constructor_methods(*cls_name).filter_map(move |m| {
-                    // `constructor_methods` names the method on the class
-                    // syntactically, but `check_call_body` resolves it through the
-                    // MRO, so an inherited `__init__` is read from its ancestor and
-                    // needs the edge that names it.
-                    indexes
-                        .get(&m)
-                        .copied()
-                        .or_else(|| {
-                            self.resolve_callable(&m)
-                                .and_then(|target| indexes.get(&target).copied())
-                        })
-                        .map(|to| (from, to))
-                })
+                self.constructor_methods(*cls_name)
+                    .filter_map(move |m| indexes.get(&m).map(|&to| (from, to)))
             })
             .collect();
         edges.extend(ctor_edges);

@@ -41,6 +41,75 @@ a = A()  # E: unsafe-function-call
         check(code);
     }
 
+    /// A subclass without its own `__init__` runs the one it inherits.
+    #[test]
+    fn test_inherited_init_called() {
+        let code = r#"
+import foo
+
+class Base:
+    def __init__(self):
+        foo.x = 42
+
+class Sub(Base):
+    pass
+
+s = Sub()  # E: unsafe-function-call
+"#;
+        check(code);
+    }
+
+    #[test]
+    fn test_inherited_init_from_an_imported_base_called() {
+        let base = r#"
+import foo
+
+class Base:
+    def __init__(self):
+        foo.x = 42
+"#;
+        let leaf = r#"
+from base import Base
+
+class Leaf(Base):
+    pass
+
+Leaf()  # E: unsafe-function-call
+"#;
+        check_all(vec![("base", base), ("leaf", leaf)]);
+    }
+
+    /// An override that never calls `super().__init__()` hides the base's.
+    #[test]
+    fn test_overriding_init_hides_inherited_init() {
+        let code = r#"
+import foo
+
+class Base:
+    def __init__(self):
+        foo.x = 42
+
+class Sub(Base):
+    def __init__(self):
+        pass
+
+s = Sub()
+"#;
+        check(code);
+    }
+
+    /// `NullHandler` inherits `Handler.__init__`, which only registers the
+    /// handler for shutdown flushing.
+    #[test]
+    fn test_logging_null_handler_stays_safe() {
+        let code = r#"
+import logging
+
+handler = logging.NullHandler()
+"#;
+        check(code);
+    }
+
     #[test]
     fn test_unsafe_new_not_called() {
         let code = r#"
