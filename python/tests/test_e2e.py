@@ -14,7 +14,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-import lifeguard_lazy_imports
+import lifeguard
 from lifeguard_lazy_imports import DISABLE_ENV_VAR
 
 lazy_imports_supported = unittest.skipUnless(
@@ -37,9 +37,9 @@ class AnalysisFileTest(unittest.TestCase):
 DRIVER: str = """
 import json, sys
 sys.path[:0] = [{package_root!r}, {tree!r}]
-import lifeguard_lazy_imports
+import lifeguard
 
-enabled = lifeguard_lazy_imports.initialize({analysis!r})
+enabled = lifeguard.initialize({analysis!r})
 import app
 
 names = ("app", "lazy_mod", "eager_mod", "pkg", "pkg.dotted", "pkg.fromed",
@@ -102,7 +102,11 @@ class EndToEndTest(AnalysisFileTest):
         )
 
     def run_driver(self, **env_extra: str) -> dict[str, object]:
-        root = str(Path(lifeguard_lazy_imports.__file__).parent.parent)
+        root = str(Path(lifeguard.__file__).parent.parent)
+        self.assertTrue(
+            (Path(root) / "lifeguard_lazy_imports").is_dir(),
+            f"the driver needs both packages importable from {root}",
+        )
         env = dict(os.environ)
         env.pop(DISABLE_ENV_VAR, None)
         env.update(env_extra)

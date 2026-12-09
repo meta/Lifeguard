@@ -75,6 +75,16 @@ class InitializeFailureTest(unittest.TestCase):
         self.api.set_lazy_imports.assert_not_called()
         self.api.set_lazy_imports_filter.assert_not_called()
 
+    def test_older_interpreter_does_not_read_the_analysis_or_configuration(
+        self,
+    ) -> None:
+        self.api.version_info = (3, 14)
+        with mock.patch.object(runtime, "_load_analysis") as load:
+            self.assertFalse(runtime.initialize(self.tmp / "absent.json"))
+        load.assert_not_called()
+        self.api.get_lazy_imports.assert_not_called()
+        self.assertIn("Python 3.15", self.api.stderr.getvalue())
+
     def test_invalid_json_is_reported_without_changes(self) -> None:
         self.analysis.write_text("{")
         self.assertFalse(runtime.initialize(self.analysis))

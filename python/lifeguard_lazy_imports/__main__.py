@@ -10,7 +10,7 @@ import sysconfig
 
 
 def get_lifeguard_bin() -> str:
-    lifeguard_exe = "lifeguard" + sysconfig.get_config_var("EXE")
+    lifeguard_exe = "lifeguard" + (sysconfig.get_config_var("EXE") or "")
     lifeguard_bin = os.path.join(sysconfig.get_path("scripts"), lifeguard_exe)
     if os.path.isfile(lifeguard_bin):
         return lifeguard_bin
@@ -23,6 +23,10 @@ def get_lifeguard_bin() -> str:
     return "lifeguard"
 
 
-if __name__ == "__main__":
+def main() -> None:
     proc = subprocess.run([get_lifeguard_bin(), *sys.argv[1:]])
     sys.exit(proc.returncode)
+
+
+if __name__ == "__main__":
+    main()

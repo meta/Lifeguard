@@ -7,8 +7,10 @@ bindings = "bin"
 manifest-path = "src/Cargo.toml"
 python-source = "python"
 module-name = "lifeguard_lazy_imports"
+# The short alias users import to call lifeguard.initialize().
+python-packages = ["lifeguard"]
 strip = false
-include = ["rust-toolchain", "LICENSE"]
+include = ["rust-toolchain.toml", "LICENSE"]
 
 [project]
 name = "lifeguard-lazy-imports"
