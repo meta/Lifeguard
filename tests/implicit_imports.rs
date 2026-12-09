@@ -275,6 +275,33 @@ mod tests {
         }
     }
 
+    /// Names assigned a patcher or a patched object count like the imports they alias.
+    #[test]
+    fn test_assigned_alias_of_patcher_or_target_opens_a_window() {
+        for window in [
+            "patcher(\"sys.stdout\")",
+            "mock.patch.object(system, \"stdout\")",
+            "mock.patch.dict(env, {})",
+        ] {
+            let code = format!(
+                r#"
+            import os
+            import sys
+            from unittest import mock
+            from pkg import cli
+            env = os.environ
+            patcher = mock.patch
+            system = sys
+
+            def test_help():
+                with {window}:
+                    cli.main()
+        "#
+            );
+            check_test_module(&code, vec!["pkg", "pkg.cli"]);
+        }
+    }
+
     /// An application function that shares a patcher's name opens no window.
     #[test]
     fn test_application_function_named_like_a_patcher_is_not_a_window() {
@@ -285,6 +312,10 @@ mod tests {
             ),
             ("from other import patch", "patch(\"sys.stdout\")"),
             ("import other as mock", "mock.patch.object(sys, \"stdout\")"),
+            (
+                "import other\n            patch = other.patch",
+                "patch(\"sys.stdout\")",
+            ),
         ] {
             let code = format!(
                 r#"

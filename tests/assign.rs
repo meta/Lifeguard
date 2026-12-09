@@ -209,6 +209,21 @@ def install(hook):
     }
 
     #[test]
+    fn test_assign_to_builtins_import_via_assigned_alias() {
+        let code = r#"
+import builtins
+
+b = builtins
+
+def hook(name, *args, **kwargs):
+    return name
+
+b.__import__ = hook  # E: builtins-import-override
+"#;
+        check(code);
+    }
+
+    #[test]
     fn test_assign_to_builtins_import_via_alias() {
         let code = r#"
 import builtins as b

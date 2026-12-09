@@ -20,7 +20,6 @@ use super::SourceAnalyzer;
 use super::string_literal_module;
 use crate::hasher::AHashSet;
 use crate::module_effects::ModuleEffects;
-use crate::traits::ExprExt;
 use crate::traits::ModuleNameExt;
 
 /// Process-wide state an import can read while it runs.
@@ -86,14 +85,14 @@ impl SourceAnalyzer<'_> {
         }
     }
 
-    /// What `x` names through the module's own import bindings, so `import sys as s` still
-    /// names `sys` and an application function of the same name names nothing.
+    /// What `x` names through the module's own import bindings or names assigned from them,
+    /// so `import sys as s` still names `sys` and an application function names nothing.
     fn imported_name(&self, x: &Expr) -> Option<ModuleName> {
         let res = self.info.resolve(&self.cursor, x)?;
-        if !res.is_import() || res.scope != self.info.module_name {
+        if res.scope != self.info.module_name {
             return None;
         }
-        res.qualify_import_access(&x.full_name()?)
+        self.import_qualified_name(&res, x)
     }
 
     /// Whether `x` opens a window during which process-wide state is replaced:

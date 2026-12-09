@@ -514,4 +514,17 @@ def probe():
             "only `\"x\" in sys.modules` exempts a read; the probe scan matches by name"
         );
     }
+
+    #[test]
+    fn test_access_through_an_assigned_module_alias() {
+        let code = r#"
+            import other
+            import sys
+            s = sys
+            o = other
+            x = s.modules["x"] # E: sys-modules-access
+            y = o.modules["y"]
+        "#;
+        check(code);
+    }
 }

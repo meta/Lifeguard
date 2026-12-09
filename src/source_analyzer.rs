@@ -1355,11 +1355,28 @@ impl<'a> SourceAnalyzer<'a> {
                 });
         }
         modules_attr_receiver(expr)
-            .and_then(|value| self.info.resolve(&self.cursor, value))
-            .is_some_and(|res| {
-                res.imported_target()
-                    .is_some_and(|target| target.as_str() == "sys")
+            .and_then(|value| {
+                let res = self.info.resolve(&self.cursor, value)?;
+                self.import_qualified_name(&res, value)
             })
+            .is_some_and(|target| target.as_str() == "sys")
+    }
+
+    /// What `x`, whose base resolves to `res`, names through an import binding or a name
+    /// assigned from one, so `import sys as s` and `s = sys` both name `sys`.
+    fn import_qualified_name(&self, res: &ResolvedName, x: &Expr) -> Option<ModuleName> {
+        let name = x.full_name()?;
+        if res.is_import() {
+            return res.qualify_import_access(&name);
+        }
+        match self
+            .info
+            .bindings
+            .resolve_qualified_global_alias(res, &name)
+        {
+            QualifiedGlobalAlias::Resolved(_, qualified, _) => Some(qualified),
+            QualifiedGlobalAlias::NoAlias | QualifiedGlobalAlias::UnusableAlias => None,
+        }
     }
 
     /// Lets most name receivers skip resolution: few modules import `sys.modules` by name.
@@ -1676,6 +1693,15 @@ impl<'a> SourceAnalyzer<'a> {
         if res.is_import() {
             let attr = target.as_attribute_expr().map(|e| &e.attr);
             let eff = Self::imported_store_effect(&res, attr, target.range());
+            self.add_effect(eff, output);
+            return;
+        }
+        if let Expr::Attribute(e) = target
+            && e.attr.as_str() == "__import__"
+            && self.import_qualified_name(&res, &e.value) == Some(ModuleName::builtins())
+        {
+            let name = ModuleName::from_str("builtins.__import__");
+            let eff = Effect::new(EffectKind::BuiltinsImportOverride, name, target.range());
             self.add_effect(eff, output);
             return;
         }
