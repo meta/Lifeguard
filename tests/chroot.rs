@@ -81,6 +81,26 @@ mod tests {
     }
 
     #[test]
+    fn test_posix_chroot_defers_nothing() {
+        let builder = r#"
+            import posix
+            from tool import archives
+
+            def build(root):
+                posix.chroot(root)
+        "#;
+        let modules = modules_with(builder);
+        let result = run_lifeguard_analysis(&modules);
+
+        assert!(
+            result.output.lazy_eligible.is_empty(),
+            "calling posix.chroot must disable lazy imports across the program"
+        );
+        assert!(loads_imports_eagerly(&result, "tool.builder"));
+        assert_paths_agree_sharded(&modules);
+    }
+
+    #[test]
     fn test_program_without_chroot_stays_lazy() {
         let builder = r#"
             import os
