@@ -3,7 +3,7 @@
 # This source code is licensed under the MIT license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Install a PEP 810 import filter from Lifeguard's analysis JSON.
+"""Install a PEP 810 import filter from Lifeguard's analysis.
 
 Call ``initialize(path)`` before importing the application and starting threads.
 Only subsequent imports can be deferred. Regenerate the analysis when the program
@@ -135,12 +135,19 @@ def _is_module_list(value: object) -> TypeGuard[list[str]]:
 def _load_analysis(
     path: str | os.PathLike[str],
 ) -> tuple[_EagerImports, frozenset[str], frozenset[str] | None]:
-    import json
-
     with open(path, "rb") as handle:
-        analysis = json.load(handle)
+        data = handle.read()
+    # Analyzers before MessagePack output wrote JSON.
+    if data.lstrip()[:1] == b"{":
+        import json
+
+        analysis = json.loads(data)
+    else:
+        import ormsgpack
+
+        analysis = ormsgpack.unpackb(data)
     if not isinstance(analysis, dict):
-        raise ValueError("analysis must be a JSON object")
+        raise ValueError("analysis must be a MessagePack map or JSON object")
     eligible = analysis.get("LAZY_ELIGIBLE")
     if not isinstance(eligible, dict):
         raise ValueError("analysis has no LAZY_ELIGIBLE object")

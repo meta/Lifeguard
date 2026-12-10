@@ -19,6 +19,7 @@ dynamic = ["version"]
 readme = "README.md"
 license = "MIT"
 requires-python = ">= 3.12"
+dependencies = ["ormsgpack >= 1.13.1, < 2"]
 keywords = ["lazy-imports", "python", "static-analysis"]
 classifiers = [
   "Development Status :: 4 - Beta",

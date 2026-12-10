@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import ormsgpack
 from lifeguard_lazy_imports import _load_analysis
 
 
@@ -76,6 +77,29 @@ class LoadAnalysisTest(AnalysisFileTest):
     def test_a_missing_exclusions_section_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "LOAD_IMPORTS_EAGERLY"):
             _load_analysis(self.write_analysis({"LAZY_ELIGIBLE": {}}))
+
+    def test_msgpack_is_read(self) -> None:
+        path = self.tmp / "analysis.msgpack"
+        path.write_bytes(
+            ormsgpack.packb(
+                {
+                    "LAZY_ELIGIBLE": {"safe": [], "needs": ["unsafe"]},
+                    "LAZY_INELIGIBLE": ["unsafe"],
+                    "LOAD_IMPORTS_EAGERLY": ["x"],
+                }
+            )
+        )
+        eager, load_imports_eagerly, analyzed = _load_analysis(str(path))
+        self.assertNotIn("safe", eager)
+        self.assertIn("needs", eager)
+        self.assertEqual(load_imports_eagerly, frozenset({"x"}))
+        self.assertEqual(analyzed, frozenset({"safe", "needs", "unsafe"}))
+
+    def test_a_non_map_msgpack_is_rejected(self) -> None:
+        path = self.tmp / "analysis.msgpack"
+        path.write_bytes(ormsgpack.packb(["LAZY_ELIGIBLE"]))
+        with self.assertRaisesRegex(ValueError, "MessagePack map or JSON object"):
+            _load_analysis(str(path))
 
     def test_a_missing_lazy_eligible_section_is_rejected(self) -> None:
         path = self.write_analysis({"LOAD_IMPORTS_EAGERLY": []})
