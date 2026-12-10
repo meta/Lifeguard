@@ -353,6 +353,7 @@ pub struct ModuleSafety {
     pub property_candidates: Vec<PropertyCandidate>,
     /// Module-scope classes with bases, settled once every walked base is known.
     pub subclass_candidates: Vec<SubclassCandidate>,
+    pub is_thrift_generated: bool,
 }
 
 impl ModuleSafety {
@@ -366,6 +367,7 @@ impl ModuleSafety {
             forwarded_params: Vec::new(),
             property_candidates: Vec::new(),
             subclass_candidates: Vec::new(),
+            is_thrift_generated: false,
         }
     }
 

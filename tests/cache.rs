@@ -315,9 +315,9 @@ mod tests {
             std::mem::size_of::<lifeguard::cache::ConstructorCallees>(),
             40,
         );
-        assert_eq!(std::mem::size_of::<CachedModule>(), 368);
-        assert_eq!(std::mem::size_of::<CachedSafety>(), 72);
-        assert_eq!(std::mem::size_of::<CachedModuleSafety>(), 72);
+        assert_eq!(std::mem::size_of::<CachedModule>(), 376);
+        assert_eq!(std::mem::size_of::<CachedSafety>(), 80);
+        assert_eq!(std::mem::size_of::<CachedModuleSafety>(), 80);
         assert_eq!(std::mem::size_of::<MainGuardFacts>(), 32);
         assert_eq!(std::mem::size_of::<lifeguard::errors::SafetyError>(), 24);
         assert_eq!(std::mem::size_of::<CachedExports>(), 72);
@@ -329,7 +329,9 @@ mod tests {
     fn test_cache_round_trip() {
         let safety_map = SafetyMap::new();
 
-        safety_map.insert(mn("foo"), SafetyResult::Ok(ModuleSafety::new()));
+        let mut thrift_safety = ModuleSafety::new();
+        thrift_safety.is_thrift_generated = true;
+        safety_map.insert(mn("foo"), SafetyResult::Ok(thrift_safety));
 
         let mut unsafe_safety = ModuleSafety::new();
         unsafe_safety.add_error(SafetyError::new(
@@ -353,7 +355,7 @@ mod tests {
         assert_eq!(loaded.modules.len(), 2);
 
         let foo = module(&loaded, "foo");
-        assert!(matches!(&foo.safety, CachedSafety::Ok(s) if s.is_safe()));
+        assert!(matches!(&foo.safety, CachedSafety::Ok(s) if s.is_safe() && s.is_thrift_generated));
         assert!(foo.imports.contains(&mn("bar")));
 
         let bar = module(&loaded, "bar");

@@ -2554,6 +2554,7 @@ impl<'a> Analyzer<'a> for SourceAnalyzer<'a> {
             definitions: self.info.definitions,
             classes: self.info.classes,
             implicit_imports: AHashSet::new(),
+            is_thrift_generated: self.parsed_module.is_thrift_generated,
         }
     }
 }

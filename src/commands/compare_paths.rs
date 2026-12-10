@@ -631,7 +631,7 @@ mod tests {
                             TextRange::default(),
                         )],
                         force_imports_eager_overrides: Vec::new(),
-                        implicit_imports: Vec::new(),
+                        ..Default::default()
                     }),
                     imports: AHashSet::new(),
                     missing_imports: [dependency].into_iter().collect(),

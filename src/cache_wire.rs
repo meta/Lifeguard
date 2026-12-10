@@ -100,6 +100,7 @@ enum WireSafety {
         errors: Vec<SafetyError>,
         force_imports_eager_overrides: Vec<SafetyError>,
         implicit_imports: Vec<NameId>,
+        is_thrift_generated: bool,
     },
     AnalysisError {
         message: String,
@@ -753,6 +754,7 @@ impl WireSafety {
                 errors: sorted_errors(&safety.errors),
                 force_imports_eager_overrides: sorted_errors(&safety.force_imports_eager_overrides),
                 implicit_imports: table.encode_sorted(&safety.implicit_imports),
+                is_thrift_generated: safety.is_thrift_generated,
             },
             CachedSafety::AnalysisError { message } => Self::AnalysisError {
                 message: message.clone(),
@@ -766,10 +768,12 @@ impl WireSafety {
                 errors,
                 force_imports_eager_overrides,
                 implicit_imports,
+                is_thrift_generated,
             } => CachedSafety::Ok(CachedModuleSafety {
                 errors,
                 force_imports_eager_overrides,
                 implicit_imports: decode_names(names, implicit_imports)?,
+                is_thrift_generated,
             }),
             Self::AnalysisError { message } => CachedSafety::AnalysisError { message },
         })
@@ -1044,6 +1048,7 @@ mod tests {
                 errors: arrange(reversed, vec![error("zeta.call()"), error("alpha.call()")]),
                 force_imports_eager_overrides: Vec::new(),
                 implicit_imports: arrange(reversed, vec![mn("pkg.zeta.sub"), mn("pkg.alpha.sub")]),
+                ..Default::default()
             }),
             imports: [mn("pkg.zeta.dep"), mn("pkg.alpha.dep")]
                 .into_iter()

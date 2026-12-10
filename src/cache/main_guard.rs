@@ -120,6 +120,7 @@ pub(super) fn drop_main_guarded(module: &mut CachedModule) -> usize {
         // traversal, from pending and called imports, so a guarded one is not
         // distinguishable here while the whole-program path prunes it outright.
         implicit_imports: _,
+        is_thrift_generated: _,
     } = safety;
     dropped += retain_unguarded(errors, |e| e.from_main_guard);
     dropped += retain_unguarded(force_imports_eager_overrides, |e| e.from_main_guard);

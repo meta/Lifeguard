@@ -279,6 +279,7 @@ pub struct CachedModuleSafety {
     pub errors: Vec<SafetyError>,
     pub force_imports_eager_overrides: Vec<SafetyError>,
     pub implicit_imports: Vec<ModuleName>,
+    pub is_thrift_generated: bool,
 }
 /// Cached export information for a library: the parts of the map phase's export
 /// tables the reduce consumes.

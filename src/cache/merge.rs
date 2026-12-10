@@ -319,6 +319,7 @@ impl CachedSafety {
                 this.implicit_imports.extend(other.implicit_imports);
                 this.implicit_imports.sort();
                 this.implicit_imports.dedup();
+                this.is_thrift_generated &= other.is_thrift_generated;
             }
         }
     }
@@ -333,6 +334,7 @@ impl CachedSafety {
                     v.sort();
                     v
                 },
+                is_thrift_generated: safety.is_thrift_generated,
             }),
             SafetyResult::AnalysisError(e) => CachedSafety::AnalysisError {
                 message: e.to_string(),

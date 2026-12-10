@@ -32,6 +32,7 @@ pub struct AnalyzedModule {
 
     /// Implicit imports in the module.  Filled in later during project analysis.
     pub implicit_imports: AHashSet<ModuleName>,
+    pub is_thrift_generated: bool,
 }
 
 impl AnalyzedModule {
@@ -41,6 +42,7 @@ impl AnalyzedModule {
             definitions: DefinitionTable::empty(),
             classes: ClassTable::empty(),
             implicit_imports: AHashSet::new(),
+            is_thrift_generated: false,
         }
     }
 }

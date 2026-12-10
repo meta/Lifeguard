@@ -54,6 +54,8 @@ struct ClassifiedModules {
     aggregated_errors: AHashMap<(ErrorKind, ErrorMetadata), usize>,
     /// Some module calls `os.chroot`, so the program must not defer any import.
     enters_chroot: bool,
+    /// Thrift-generated modules, whose own imports never gate them.
+    thrift_generated: AHashSet<ModuleName>,
 }
 
 /// The source and cached representations intentionally use the same classification rules:
@@ -61,6 +63,7 @@ struct ClassifiedModules {
 struct ModuleStatus {
     is_safe: bool,
     load_eagerly: bool,
+    is_thrift_generated: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -127,6 +130,9 @@ impl ClassifiedModules {
         if status.load_eagerly {
             self.load_imports_eagerly.insert(module);
         }
+        if status.is_thrift_generated {
+            self.thrift_generated.insert(module);
+        }
     }
 
     fn record_implicit_imports(&mut self, module: ModuleName, imports: Vec<ModuleName>) {
@@ -165,6 +171,7 @@ fn classify_modules(safety_map: SafetyMap) -> ClassifiedModules {
             ModuleStatus {
                 is_safe: module_safety.is_safe(),
                 load_eagerly: module_safety.should_load_imports_eagerly(),
+                is_thrift_generated: module_safety.is_thrift_generated,
             },
         );
         result.record_implicit_imports(module_name, module_safety.implicit_imports);
@@ -203,6 +210,7 @@ fn classify_cached_modules(
             ModuleStatus {
                 is_safe: safety.errors.is_empty(),
                 load_eagerly: !safety.force_imports_eager_overrides.is_empty(),
+                is_thrift_generated: safety.is_thrift_generated,
             },
         );
         result.record_implicit_imports(module.name, safety.implicit_imports.clone());
@@ -334,7 +342,12 @@ fn build_lazy_eligible(
         if classified.passing_modules.contains(module_name) {
             let mut failing_imported_modules: SmallSet<ModuleName> = SmallSet::new();
 
-            for imported_module in import_graph.get_imports(module_name) {
+            // Generated thrift code imports what it uses, and thrift rejects include cycles
+            let own_imports_gate = !classified.thrift_generated.contains(module_name);
+            for imported_module in import_graph
+                .get_imports(module_name)
+                .filter(|_| own_imports_gate)
+            {
                 // Check if directly failing
                 if classified.failing_modules.contains(imported_module) {
                     failing_imported_modules.insert(*imported_module);
@@ -347,7 +360,8 @@ fn build_lazy_eligible(
 
             // Modules without python source code are marked as missing; by default,
             // these should be included in the list of "failing modules".
-            if let Some(missing) = import_graph.get_missing_imports(module_name) {
+            if own_imports_gate && let Some(missing) = import_graph.get_missing_imports(module_name)
+            {
                 for missing_module in missing {
                     failing_imported_modules.insert(*missing_module);
                 }
@@ -611,6 +625,7 @@ impl LifeGuardAnalysis {
             &re_export_map,
             &all_cycles,
         );
+        let thrift_generated = classified.thrift_generated;
 
         let verbose = options.verbose_output_path.is_some();
         let output = if verbose {
@@ -642,8 +657,12 @@ impl LifeGuardAnalysis {
             },
         };
         match side_effects {
-            SideEffects::Whole(imports) => analysis.propagate_side_effect_imports(imports),
-            SideEffects::Cached(modules) => analysis.propagate_cached_side_effect_imports(modules),
+            SideEffects::Whole(imports) => {
+                analysis.propagate_side_effect_imports(imports, &thrift_generated)
+            }
+            SideEffects::Cached(modules) => {
+                analysis.propagate_cached_side_effect_imports(modules, &thrift_generated)
+            }
         }
         // After side-effect propagation, which can add a key back.
         for module in shadowed_submodules(re_exports, package_definitions, &import_graph) {
@@ -663,25 +682,37 @@ impl LifeGuardAnalysis {
     /// Propagate side-effect imports: if module A has an unused import of module B,
     /// and B is a passing module with non-empty failing deps, add B to A's failing
     /// deps so B is eagerly imported.
-    fn propagate_side_effect_imports(&mut self, side_effect_imports: &SideEffectMap) {
+    fn propagate_side_effect_imports(
+        &mut self,
+        side_effect_imports: &SideEffectMap,
+        thrift_generated: &AHashSet<ModuleName>,
+    ) {
         let has_failing_deps = self.modules_with_failing_deps();
 
         side_effect_imports
             .par_iter()
+            .filter(|(module_name, _)| !thrift_generated.contains(*module_name))
             .for_each(|(module_name, se_imports)| {
                 self.propagate_side_effect_entry(*module_name, se_imports, &has_failing_deps);
             });
     }
 
-    fn propagate_cached_side_effect_imports(&mut self, modules: &[CachedModule]) {
+    fn propagate_cached_side_effect_imports(
+        &mut self,
+        modules: &[CachedModule],
+        thrift_generated: &AHashSet<ModuleName>,
+    ) {
         let has_failing_deps = self.modules_with_failing_deps();
-        modules.par_iter().for_each(|module| {
-            self.propagate_side_effect_entry(
-                module.name,
-                &module.side_effect_imports,
-                &has_failing_deps,
-            );
-        });
+        modules
+            .par_iter()
+            .filter(|module| !thrift_generated.contains(&module.name))
+            .for_each(|module| {
+                self.propagate_side_effect_entry(
+                    module.name,
+                    &module.side_effect_imports,
+                    &has_failing_deps,
+                );
+            });
     }
 
     fn modules_with_failing_deps(&self) -> AHashSet<ModuleName> {
@@ -1022,6 +1053,7 @@ mod tests {
             implicit_imports: AHashMap::new(),
             aggregated_errors: AHashMap::new(),
             enters_chroot: false,
+            ..Default::default()
         };
         for m in ["consumer", "a", "b", "leaf"] {
             classified.passing_modules.insert(mn(m));
@@ -1064,6 +1096,7 @@ mod tests {
             implicit_imports: AHashMap::new(),
             aggregated_errors: AHashMap::new(),
             enters_chroot: false,
+            ..Default::default()
         };
         for m in ["consumer", "route", "leaf"] {
             classified.passing_modules.insert(mn(m));
@@ -1110,6 +1143,7 @@ mod tests {
             implicit_imports: AHashMap::new(),
             aggregated_errors: AHashMap::new(),
             enters_chroot: false,
+            ..Default::default()
         };
         classified.passing_modules.insert(mn("safe"));
         classified.failing_modules.insert(mn("unsafe_mod"));
@@ -1150,6 +1184,7 @@ mod tests {
             implicit_imports: AHashMap::new(),
             aggregated_errors: AHashMap::new(),
             enters_chroot: false,
+            ..Default::default()
         };
         classified.passing_modules.insert(a);
         classified.passing_modules.insert(b);
@@ -1193,6 +1228,7 @@ mod tests {
             implicit_imports: AHashMap::new(),
             aggregated_errors: AHashMap::new(),
             enters_chroot: false,
+            ..Default::default()
         };
         classified.passing_modules.insert(a);
 

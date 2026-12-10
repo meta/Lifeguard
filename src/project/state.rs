@@ -43,9 +43,10 @@ impl GlobalAnalysisState {
 
     /// Pre-populate the safety_map with empty ModuleSafety for each module
     fn init_safety_map(&self, analysis_map: &AnalysisMap) {
-        for mod_name in analysis_map.keys() {
-            self.safety_map
-                .insert(*mod_name, SafetyResult::Ok(ModuleSafety::new()));
+        for (mod_name, analyzed) in analysis_map {
+            let mut safety = ModuleSafety::new();
+            safety.is_thrift_generated = analyzed.is_thrift_generated;
+            self.safety_map.insert(*mod_name, SafetyResult::Ok(safety));
         }
     }
 
