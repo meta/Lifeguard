@@ -17,8 +17,8 @@ path = "main.rs"
 
 [dependencies]
 ahash = { version = "0.8.11", features = ["serde"] }
-anyhow = "1.0.104"
-clap = { version = "4.6.2", features = ["derive", "env", "string", "unicode", "wrap_help"] }
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 dashmap = { version = "6.2.1", features = ["rayon", "serde"] }
 itertools = "0.15.0"
 libc = "0.2.186"
