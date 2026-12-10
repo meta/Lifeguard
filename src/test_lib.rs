@@ -1272,7 +1272,12 @@ pub fn run_incremental_analysis_on_groups(
     delivery: CacheDelivery,
     options: &Options,
 ) -> PathRun {
-    let sources: Vec<TestSources> = groups.iter().map(|group| TestSources::new(group)).collect();
+    let modules = groups.concat();
+    let fixture = ParityFixture::new(&modules);
+    let sources: Vec<TestSources> = groups
+        .iter()
+        .map(|group| fixture.shard_sources(group))
+        .collect();
     run_incremental_on_sources(&sources, delivery, options)
 }
 

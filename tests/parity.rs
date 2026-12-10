@@ -1705,6 +1705,20 @@ class Child(Base[int]):
     }
 
     #[test]
+    fn a_package_grouped_apart_from_its_submodule_is_still_a_package() {
+        // `a`'s class shadows the submodule only when `a` parses as `a/__init__.py`.
+        let modules = [("a", "class b:\n    pass"), ("a.b", "X = 1")];
+        let options = verbose_test_options();
+        let whole_program = run_whole_program_path(&modules[..], &options);
+        let split = run_incremental_analysis_on_groups(
+            &[vec![modules[0]], vec![modules[1]]],
+            CacheDelivery::Serialized,
+            &options,
+        );
+        assert_analyses_agree("`a` apart from `a.b`", &whole_program, &split);
+    }
+
+    #[test]
     fn assigned_alias_imported_directly_resolves_to_its_definition() {
         let deco_impl = r#"
             def decorate(cls):
