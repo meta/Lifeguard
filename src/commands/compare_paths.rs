@@ -187,6 +187,8 @@ fn run_single_pass(
         options,
     );
     // Skip deallocation of large data structures since the process is about to exit.
+    // Unit tests free them so leak checking stays on.
+    #[cfg(not(test))]
     std::mem::forget(result.exports);
     Ok(PathResult {
         output: analysis.output,
@@ -552,7 +554,12 @@ pub fn run(args: ComparePathsArgs) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use ruff_text_size::TextRange;
+    use serde_json::Map;
+    use serde_json::Value;
+    use tempfile::TempDir;
 
     use super::*;
     use crate::cache::CachedExports;
@@ -567,6 +574,7 @@ mod tests {
     use crate::hasher::HashSetExt;
     use crate::module_safety::FunctionSafety;
     use crate::module_safety::FunctionSafetyInfo;
+    use crate::test_lib::populate_temp_dir;
 
     fn mn(name: &str) -> ModuleName {
         ModuleName::from_str(name)
@@ -713,6 +721,113 @@ mod tests {
         assert!(
             err.to_string().contains("pkg/mod.py"),
             "the error should name a missing file, got: {err}",
+        );
+    }
+
+    #[test]
+    fn one_sided_eligibility_counts_every_dep_and_duplicate_error() {
+        let module = mn("pkg.m");
+        let dep = mn("pkg.dep");
+        let single_pass = EligibleMap::from([(module, HashSet::from([dep]))]);
+        let errors = ErrorMap::from([(module, vec!["A x".to_owned(), "A x".to_owned()])]);
+
+        assert_eq!(
+            eligible_deps_only_in(&single_pass, &EligibleMap::new(), &module),
+            vec![dep],
+            "deps of a module eligible on one side only all count as one-sided",
+        );
+        assert_eq!(
+            eligible_deps_only_in(&EligibleMap::new(), &single_pass, &module),
+            Vec::<ModuleName>::new(),
+        );
+        assert_eq!(
+            error_counts_only_in(&error_counts(errors.get(&module)), &error_counts(None)),
+            vec![("A x".to_owned(), 2)],
+        );
+    }
+
+    const PROJECT: &[(&str, &str)] = &[
+        ("pkg/__init__.py", ""),
+        ("pkg/a.py", "from pkg import b\n\nX = b.Y\n"),
+        ("pkg/b.py", "exec('Y = 1')\n"),
+        ("pkg/c.py", "Z = 2\n"),
+    ];
+
+    /// Writes `PROJECT` and a `db.json` source DB for it.
+    fn project_with_db() -> TempDir {
+        let tmp = populate_temp_dir(PROJECT);
+        let db: Map<String, Value> = PROJECT
+            .iter()
+            .map(|(path, _)| ((*path).to_owned(), (*path).into()))
+            .collect();
+        fs::write(tmp.path().join("db.json"), Value::Object(db).to_string()).expect("write db");
+        tmp
+    }
+
+    fn compare(tmp: &Path, root: &Path, extra: &[&str]) -> anyhow::Result<()> {
+        let db = tmp.join("db.json");
+        let args = ComparePathsArgs::try_parse_from(
+            [
+                "compare-paths",
+                db.to_str().unwrap(),
+                "--root-dir",
+                root.to_str().unwrap(),
+            ]
+            .into_iter()
+            .chain(extra.iter().copied()),
+        )?;
+        run(args)
+    }
+
+    #[test]
+    fn agreeing_paths_fit_a_zero_budget() {
+        let tmp = project_with_db();
+        compare(tmp.path(), tmp.path(), &[]).expect("both paths should agree on this project");
+    }
+
+    #[test]
+    fn explain_accepts_eligible_eager_and_unknown_modules() {
+        let tmp = project_with_db();
+        for module in ["pkg.a", "pkg.b", "pkg.c", "pkg.missing"] {
+            compare(tmp.path(), tmp.path(), &["--explain", module])
+                .unwrap_or_else(|e| panic!("--explain {module} failed: {e}"));
+        }
+    }
+
+    #[test]
+    fn main_module_must_be_in_the_db() {
+        let tmp = project_with_db();
+        compare(tmp.path(), tmp.path(), &["--main-module", "pkg.c"]).expect("pkg.c is in the DB");
+
+        let err = compare(tmp.path(), tmp.path(), &["--main-module", "pkg.nope"])
+            .expect_err("a main module outside the DB must fail");
+        assert!(
+            err.to_string().contains("pkg.nope"),
+            "the error should name the module, got: {err}",
+        );
+    }
+
+    #[test]
+    fn invalid_python_version_is_rejected() {
+        let tmp = project_with_db();
+        assert!(
+            compare(
+                tmp.path(),
+                tmp.path(),
+                &["--python-version", "not-a-version"]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn root_dir_must_contain_the_sources() {
+        let tmp = project_with_db();
+        let err = compare(tmp.path(), &tmp.path().join("pkg"), &[])
+            .expect_err("DB paths don't resolve under pkg/");
+        assert!(
+            err.to_string().contains("don't exist under --root-dir"),
+            "got: {err}"
         );
     }
 }
