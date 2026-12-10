@@ -103,7 +103,7 @@ is nor imports fails with `SubclassRegistration`, and the imports that reach it 
 
 ### 5. builtins.__import__ Override
 
-**Trigger**: A store to `builtins.__import__` anywhere in the module, written directly, through `setattr(builtins, "__import__", ...)`, or as `del builtins.__import__`. Removing the hook breaks deferred resolution as thoroughly as replacing it.
+**Trigger**: A store to `builtins.__import__` anywhere in the module, written directly, through `setattr(builtins, "__import__", ...)`, or as `del builtins.__import__` or `delattr(builtins, "__import__")`. Removing the hook breaks deferred resolution as thoroughly as replacing it.
 
 Only stores through an import binding are matched. An alias made by assignment (`b = builtins`) or the implicit `__builtins__` global resolves to something other than an import, so neither is flagged - a known false negative.
 

@@ -50,7 +50,7 @@ The `SourceAnalyzer` walks the Python AST and produces effects for each statemen
 - Decorators are treated as function calls
 - Function/class bodies are analyzed in their own scope
 - `raise` statements produce effects unless an enclosing handler is recognized as catching the exception; being inside a `try:` block alone is not enough
-- Special builtins (`exec`, `getattr`/`setattr` with non-literal args, `sys.modules`) get dedicated effect kinds
+- Special builtins (`exec`, `getattr`/`setattr`/`delattr` with non-literal args, `sys.modules`) get dedicated effect kinds; `setattr(foo, "x", v)` and `delattr(foo, "x")` are checked as `foo.x = v` and `del foo.x`, except that `delattr(sys, "modules")` is a prohibited call
 
 **Stub files (`.pyi`) — `stub_analyzer.rs`:**
 Stubs declare effects explicitly using pseudo-function calls in the body:
