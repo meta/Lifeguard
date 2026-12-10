@@ -25,6 +25,7 @@ use ruff_python_ast::ExprCall;
 use ruff_python_ast::ExprCompare;
 use ruff_python_ast::ExprContext;
 use ruff_python_ast::ExprLambda;
+use ruff_python_ast::ExprStringLiteral;
 use ruff_python_ast::ExprSubscript;
 use ruff_python_ast::Identifier;
 use ruff_python_ast::ModModule;
@@ -447,20 +448,33 @@ impl<'a> SourceAnalyzer<'a> {
         }
     }
 
-    fn check_setattr(&self, args: &Arguments, output: &mut ModuleEffects) {
+    /// `setattr(foo, "bar", baz)` is `foo.bar = baz` (`ctx` is `Store`), and
+    /// `delattr(foo, "bar")` is `del foo.bar` (`ctx` is `Del`).
+    fn check_attr_builtin(&self, args: &Arguments, ctx: &ExprContext, output: &mut ModuleEffects) {
         let args = &args.args;
-        if args.len() < 3 {
-            // Invalid setattr call
+        let (builtin, arity) = match ctx {
+            ExprContext::Store => ("setattr", 3),
+            ExprContext::Del => ("delattr", 2),
+            _ => return,
+        };
+        if args.len() < arity {
             return;
         }
 
         let obj = &args[0];
         let attr = &args[1];
         match attr {
-            // Treat `setattr(foo, "bar", baz)` as equivalent to `foo.bar = baz`
+            Expr::StringLiteral(x)
+                if *ctx == ExprContext::Del && self.is_sys_modules_attr(obj, x) =>
+            {
+                // Deleting `sys.modules` breaks every later import, not one module's state.
+                let name = ModuleName::from_str(builtin);
+                let eff = Effect::new(EffectKind::ProhibitedFunctionCall, name, attr.range());
+                self.add_effect(eff, output);
+            }
             Expr::StringLiteral(x) => {
                 let attr = Identifier::new(x.value.to_str(), x.range);
-                self.check_attr_impl(obj, &attr, &ExprContext::Store, output);
+                self.check_attr_impl(obj, &attr, ctx, output);
                 // `check_attr_impl` already reports the store for an import binding;
                 // checking `obj` too would report the same store a second time.
                 if !self.resolves_to_import(obj) {
@@ -469,12 +483,20 @@ impl<'a> SourceAnalyzer<'a> {
             }
             // Treat `setattr(foo, var, ...)` as a side effect
             _ => {
-                let name = ModuleName::from_str("setattr");
+                let name = ModuleName::from_str(builtin);
                 let eff = Effect::new(EffectKind::ProhibitedFunctionCall, name, attr.range());
                 self.add_effect(eff, output);
                 self.check_assign_target(obj, output);
             }
         }
+    }
+
+    fn is_sys_modules_attr(&self, obj: &Expr, attr: &ExprStringLiteral) -> bool {
+        attr.value.to_str() == "modules"
+            && self
+                .info
+                .resolve(&self.cursor, obj)
+                .is_some_and(|res| res.imported_target() == Some(ModuleName::from_str("sys")))
     }
 
     /// The thread-local class `typ` descends from, as the class defining its hooks.
@@ -780,7 +802,11 @@ impl<'a> SourceAnalyzer<'a> {
             }
         } else if name == "setattr" {
             if let Some(a) = args {
-                self.check_setattr(a, output);
+                self.check_attr_builtin(a, &ExprContext::Store, output);
+            }
+        } else if name == "delattr" {
+            if let Some(a) = args {
+                self.check_attr_builtin(a, &ExprContext::Del, output);
             }
         } else if name == "exec" {
             let eff = Effect::new(EffectKind::ExecCall, fname, func.range());
@@ -1315,7 +1341,7 @@ impl<'a> SourceAnalyzer<'a> {
             }
 
             // Check for store context (mutation) regardless of whether we could resolve the full module
-            if *ctx == ExprContext::Store {
+            if matches!(ctx, ExprContext::Store | ExprContext::Del) {
                 // Cover the attribute too, so the span matches what `check_assign_target`
                 // reports for the same store written as `obj.attr = value`.
                 let range = obj.range().cover(attr.range());
@@ -1323,7 +1349,7 @@ impl<'a> SourceAnalyzer<'a> {
                 self.add_effect(eff, output);
             }
         };
-        if *ctx == ExprContext::Store {
+        if matches!(ctx, ExprContext::Store | ExprContext::Del) {
             self.check_thread_local_store(obj, ctx, obj.range().cover(attr.range()), output);
         }
     }

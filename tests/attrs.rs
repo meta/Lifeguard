@@ -170,7 +170,20 @@ B("hi")
 import sys
 a = getattr(sys, "modules")
 setattr(sys, "modules", {})# E: imported-module-assignment
-delattr(sys, "modules")  # TODO: prohibited-call
+delattr(sys, "modules")  # E: prohibited-call
+"#;
+        check(code);
+    }
+
+    /// Deleting `sys.modules` breaks every later import; only it is a prohibited call.
+    #[test]
+    fn test_delattr_sys_modules_is_a_prohibited_call() {
+        let code = r#"
+import sys
+import sys as s
+
+delattr(s, "modules")  # E: prohibited-call
+delattr(sys, "path")  # E: imported-module-assignment
 "#;
         check(code);
     }

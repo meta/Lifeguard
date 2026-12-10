@@ -259,6 +259,61 @@ setattr(builtins, "__import__", hook)  # E: builtins-import-override
         check(code);
     }
 
+    /// `delattr(obj, name)` is checked as `setattr(obj, name, v)` is: each pair reports alike.
+    #[test]
+    fn test_delattr_reports_what_setattr_does() {
+        let code = r#"
+import foo
+import foo.sub as fs
+from bar import obj
+
+setattr(foo, "x", 1)  # E: imported-module-assignment
+delattr(foo, "x")  # E: imported-module-assignment
+setattr(obj, "y", 1)  # E: imported-module-assignment
+delattr(obj, "y")  # E: imported-module-assignment
+setattr(fs, "y", 1)  # E: imported-module-assignment
+delattr(fs, "y")  # E: imported-module-assignment
+setattr(foo, obj.name, 1)  # E: prohibited-call  # E: imported-module-assignment
+delattr(foo, obj.name)  # E: prohibited-call  # E: imported-module-assignment
+alias = foo
+setattr(alias, "x", 1)
+delattr(alias, "x")
+
+def drop():
+    delattr(foo, "z")
+
+drop()  # E: unsafe-function-call
+"#;
+        check(code);
+    }
+
+    #[test]
+    fn test_delattr_builtins_import() {
+        let code = r#"
+import builtins
+import builtins as b
+
+delattr(builtins, "__import__")  # E: builtins-import-override
+delattr(b, "__import__")  # E: builtins-import-override
+delattr(builtins, "open")  # E: imported-module-assignment
+"#;
+        check(code);
+    }
+
+    #[test]
+    fn test_delattr_on_a_local() {
+        let code = r#"
+class C:
+    x = 1
+
+delattr(C, "x")
+name = "x"
+setattr(C, name, 1)  # E: prohibited-call
+delattr(C, name)  # E: prohibited-call
+"#;
+        check(code);
+    }
+
     #[test]
     fn test_assign_to_other_builtins_attr() {
         // only `__import__` redirects the import machinery

@@ -439,6 +439,28 @@ mod tests {
     }
 
     #[test]
+    fn test_builtins_import_delattr_loads_imports_eagerly() {
+        let unhook = r#"
+            import builtins
+            import helper
+
+            def uninstall():
+                delattr(builtins, "__import__")
+        "#;
+        let modules = vec![("helper", "X = 1"), ("unhook", unhook)];
+
+        let result = run_lifeguard_analysis(&modules);
+
+        assert!(
+            result
+                .output
+                .load_imports_eagerly
+                .contains(&ModuleName::from_str("unhook")),
+            "deleting `builtins.__import__` must keep the module's own imports eager"
+        );
+    }
+
+    #[test]
     fn test_names_only_in_stub_loads_imports_eagerly() {
         // mirrors antlir's `antlir_rust_extension`: the stub describes the native module, which
         // only replaces `pkg.shim` once importing `pkg.rust` has run
