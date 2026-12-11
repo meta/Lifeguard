@@ -11,6 +11,7 @@ mod tests {
     use std::fs;
 
     use clap::Parser;
+    use lifeguard::commands::read_msgpack;
     use lifeguard::commands::run_tree::RunTreeArgs;
     use lifeguard::commands::run_tree::run;
     use lifeguard::test_lib::populate_temp_dir;
@@ -49,6 +50,32 @@ mod tests {
         // `foo` appears only because --site-packages caused its resolution.
         // `bar` doesn't.
         assert_eq!(modules, BTreeSet::from(["main", "foo"]));
+    }
+
+    /// JSON unless the invocation asks for MessagePack, which decodes to the same structure.
+    #[test]
+    fn test_output_format_is_chosen_at_invocation() {
+        let tmp = populate_temp_dir(&[("proj/main.py", "import foo\n"), ("proj/foo.py", "")]);
+        let proj = tmp.path().join("proj");
+        let analyze = |name: &str, format: &[&str]| {
+            let output = tmp.path().join(name);
+            let mut argv = vec![
+                "run-tree",
+                proj.to_str().unwrap(),
+                output.to_str().unwrap(),
+                "--sorted-output",
+            ];
+            argv.extend(format);
+            run(RunTreeArgs::try_parse_from(argv).unwrap()).unwrap();
+            output
+        };
+
+        let json = fs::read(analyze("out.json", &[])).unwrap();
+        assert_eq!(json.first(), Some(&b'{'), "JSON by default");
+        let json: Value = serde_json::from_slice(&json).unwrap();
+        let msgpack = analyze("out.msgpack", &["--output-format", "msgpack"]);
+        assert_eq!(read_msgpack(&msgpack).unwrap(), json);
+        assert!(json["LAZY_ELIGIBLE"]["main"].is_array());
     }
 
     /// `collections` binds `abc` itself from 3.13 (gh-125245); before that, reading

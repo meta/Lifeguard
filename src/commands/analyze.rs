@@ -13,8 +13,10 @@ use clap::Parser;
 use pyrefly_python::module_name::ModuleName;
 use tracing::info;
 
+use crate::commands::OutputFormat;
 use crate::commands::install_rayon_pool;
 use crate::commands::write_json_pretty;
+use crate::commands::write_msgpack;
 use crate::runner::DEFAULT_PYTHON_VERSION;
 use crate::runner::Options;
 use crate::runner::parse_python_version;
@@ -31,6 +33,10 @@ pub struct AnalyzeArgs {
 
     /// Path to output file
     pub output_path: Option<PathBuf>,
+
+    /// Encoding of the output file
+    #[arg(long, value_enum, default_value_t)]
+    pub output_format: OutputFormat,
 
     /// Path to verbose output file.
     #[arg(long = "verbose-output")]
@@ -135,7 +141,10 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
         lifeguard_output.print_diagnostics();
     }
 
-    write_json_pretty(&output_path, &lifeguard_output.output)?;
+    match args.output_format {
+        OutputFormat::Json => write_json_pretty(&output_path, &lifeguard_output.output)?,
+        OutputFormat::Msgpack => write_msgpack(&output_path, &lifeguard_output.output)?,
+    }
 
     println!("Output written to {}", output_path.display());
     timer.report_finish();

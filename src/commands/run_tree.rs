@@ -12,7 +12,9 @@ use clap::ArgAction;
 use clap::Parser;
 use pyrefly_python::module_name::ModuleName;
 
+use crate::commands::OutputFormat;
 use crate::commands::write_json_pretty;
+use crate::commands::write_msgpack;
 use crate::find_sources::build_source_db;
 use crate::find_sources::make_source_map;
 use crate::runner::DEFAULT_PYTHON_VERSION;
@@ -29,6 +31,10 @@ pub struct RunTreeArgs {
 
     /// Path to output file
     output_path: PathBuf,
+
+    /// Encoding of the output file
+    #[arg(long, value_enum, default_value_t)]
+    output_format: OutputFormat,
 
     /// Path to verbose output file.
     #[arg(long = "verbose-output")]
@@ -93,7 +99,10 @@ pub fn run(args: RunTreeArgs) -> Result<()> {
         lifeguard_output.print_diagnostics();
     }
 
-    write_json_pretty(&args.output_path, &lifeguard_output.output)?;
+    match args.output_format {
+        OutputFormat::Json => write_json_pretty(&args.output_path, &lifeguard_output.output)?,
+        OutputFormat::Msgpack => write_msgpack(&args.output_path, &lifeguard_output.output)?,
+    }
 
     println!("Output written to {}", args.output_path.display());
     timer.report_finish();

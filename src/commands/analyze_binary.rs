@@ -21,8 +21,10 @@ use crate::cache::CachedSafety;
 use crate::cache::LibraryCache;
 use crate::cache::ReduceWorkspace;
 use crate::cache::ResolvedCache;
+use crate::commands::OutputFormat;
 use crate::commands::analyze_library::build_cache;
 use crate::commands::write_json;
+use crate::commands::write_msgpack;
 use crate::hasher::AHashSet;
 use crate::output::LifeGuardAnalysis;
 use crate::runner::DEFAULT_PYTHON_VERSION;
@@ -39,6 +41,10 @@ const EXPLAIN_LIMIT: usize = 20;
 pub struct AnalyzeBinaryArgs {
     /// Path to output file
     pub output_path: PathBuf,
+
+    /// Encoding of the output file
+    #[arg(long, value_enum, default_value_t)]
+    pub output_format: OutputFormat,
 
     /// Path to a manifest file listing cache paths (one per line).
     #[arg(long = "cache-manifest")]
@@ -157,7 +163,10 @@ pub fn run(args: AnalyzeBinaryArgs) -> Result<()> {
         )?;
     }
 
-    write_json(&args.output_path, &analysis.output)?;
+    match args.output_format {
+        OutputFormat::Json => write_json(&args.output_path, &analysis.output)?,
+        OutputFormat::Msgpack => write_msgpack(&args.output_path, &analysis.output)?,
+    }
 
     info!("Output written to {}", args.output_path.display());
     timer.report_finish();
