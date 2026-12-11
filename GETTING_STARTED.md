@@ -23,8 +23,10 @@ Releases with runtime integration can pass the `output.json` below to
 
 ## Prerequisites for Building from Source
 
-- **Rust (nightly)** — install via [rustup](https://rustup.rs/). Cargo selects
-  the nightly pinned in [rust-toolchain.toml](rust-toolchain.toml) automatically.
+- **Rust (stable)** — install via [rustup](https://rustup.rs/). Cargo selects
+  the toolchain in [rust-toolchain.toml](rust-toolchain.toml) automatically.
+  Formatting also needs nightly rustfmt:
+  `rustup toolchain install nightly --component rustfmt`.
 - **Git** — needed to clone Lifeguard and its submodules.
 
 ## Clone & Setup

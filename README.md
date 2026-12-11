@@ -52,7 +52,7 @@ PyPI releases are cut manually and can lag behind the main branch. Run `lifeguar
 
 ## Prerequisites for Building from Source
 
-- **Rust (nightly)** — install via [rustup](https://rustup.rs/). Cargo uses the nightly pinned in [rust-toolchain.toml](rust-toolchain.toml); there is no need to change your global default toolchain.
+- **Rust (stable)** — install via [rustup](https://rustup.rs/). Cargo uses the toolchain in [rust-toolchain.toml](rust-toolchain.toml); there is no need to change your global default toolchain. Formatting also needs nightly rustfmt: `rustup toolchain install nightly --component rustfmt`.
 - **Git** — clone with submodules: `git clone --recurse-submodules https://github.com/facebook/Lifeguard.git`
 
 If you already cloned without `--recurse-submodules`, run `git submodule update --init --recursive`.
