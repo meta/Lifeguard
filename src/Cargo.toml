@@ -39,4 +39,4 @@ tempfile = "3.27.0"
 toml = { version = "1.2.1", features = ["preserve_order"] }
 tracing = { version = "0.1.44", features = ["attributes", "valuable"] }
 tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter", "json", "local-time", "parking_lot", "registry"] }
-walkdir = "2.3"
+walkdir = "3.1.0"
