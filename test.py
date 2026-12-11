@@ -159,10 +159,22 @@ class CargoExecutor(Executor):
         self._flags: list[str] = ["--release"] if release else []
 
     def rustfmt(self) -> None:
-        # rust-toolchain.toml pins the nightly .rustfmt.toml's options need and
-        # declares the rustfmt and clippy components, so bare `cargo` is already
-        # the right toolchain under rustup.
-        run(["cargo", "fmt"])
+        # .rustfmt.toml's import and doc-comment options are nightly-only, and stable
+        # rustfmt silently ignores them, so formatting needs a nightly toolchain.
+        probe = subprocess.run(
+            ["cargo", "+nightly", "fmt", "--version"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if probe.returncode != 0:
+            _eprintln(
+                Colors.FAIL.value
+                + "Formatting needs nightly rustfmt: "
+                + "rustup toolchain install nightly --component rustfmt"
+                + Colors.ENDC.value
+            )
+            sys.exit(1)
+        run(["cargo", "+nightly", "fmt"])
 
     def clippy(self) -> None:
         run(["cargo", "clippy", *self._flags])

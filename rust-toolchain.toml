@@ -1,5 +1,5 @@
 [toolchain]
-channel = "nightly-2026-09-24"
-# `cargo fmt` and `cargo clippy` in the cargo path of test.py need these, and
-# rustup only installs them for the pinned toolchain if they are declared here.
-components = ["clippy", "rustfmt"]
+channel = "stable"
+# `cargo clippy` in the cargo path of test.py needs this, and rustup only installs
+# it for the selected toolchain if it is declared here.
+components = ["clippy"]
