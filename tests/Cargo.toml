@@ -164,7 +164,7 @@ path = "test_catch_implicit_imports.rs"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 lifeguard = { path = "../src" }
-ruff_text_size = "0.0.23"
+ruff_text_size = "0.0.24"
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 starlark_map = "0.14.2"
 tempfile = "3.27.0"

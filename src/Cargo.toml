@@ -29,9 +29,9 @@ pyrefly_python = { path = "../pyrefly/crates/pyrefly_python" }
 pyrefly_util = { path = "../pyrefly/crates/pyrefly_util" }
 rayon = "1.12.0"
 rmp-serde = "1.3.1"
-ruff_python_ast = "0.0.23"
-ruff_python_parser = { version = "0.0.23", features = ["stacker"] }
-ruff_text_size = "0.0.23"
+ruff_python_ast = "0.0.24"
+ruff_python_parser = { version = "0.0.24", features = ["stacker"] }
+ruff_text_size = "0.0.24"
 serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 starlark_map = "0.14.2"
