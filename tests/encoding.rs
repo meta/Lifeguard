@@ -36,13 +36,6 @@ mod tests {
     }
 
     #[test]
-    fn test_latin1_encoding() {
-        // The byte 0xa6 (¦ broken bar) is valid in Latin-1 but invalid in UTF-8.
-        let code: &[u8] = b"# -*- coding: latin-1 -*-\nx = \"hello \xa6 world\"\n";
-        check_string(code, "hello � world");
-    }
-
-    #[test]
     fn test_utf8_encoding() {
         let code: &[u8] = b"# -*- coding: utf-8 -*-\nx = \"hello world\"\n";
         check_string(code, "hello world");
@@ -55,17 +48,108 @@ mod tests {
     }
 
     #[test]
-    fn test_windows_1252_encoding() {
-        // Windows-1252 smart quotes (0x93, 0x94) need ASCII string delimiters.
-        let code: &[u8] = b"# -*- coding: cp1252 -*-\nx = \"\x93hello\x94\"\n";
-        check_string(code, "�hello�");
+    fn test_undecodable_sources_rejected() {
+        let sources: [&[u8]; 7] = [
+            b"# -*- coding: latin-1 -*-\nx = \"hello \xa6 world\"\n",
+            // Lossy decoding drops the call.
+            b"# -*- coding: latin-1 -*-\nimport os\ndef f(caf\xe9=os.chdir('/')):\n    pass\n",
+            // Shift-JIS `\x83\x5c` ends in `\`, which hides the call in a string.
+            b"# -*- coding: shift_jis -*-\nimport os\nx = \"\x83\x5c\"; os.chdir(\"/\") #\"\n",
+            // Valid UTF-8, same trick.
+            b"# -*- coding: shift_jis -*-\nimport os\nx = \"\xc2\x81\x5c\"; os.chdir(\"/\") #\"\n",
+            // UTF-7 `+AAo-` is a newline.
+            b"# coding: utf-7\nimport os\nx = 1 #+AAo-os.chdir('/')\n",
+            // A lone `\r` ends line 1.
+            b"\r# coding: shift_jis\nimport os\nx = \"\xc2\x81\x5c\"; os.chdir(\"/\") #\"\n",
+            // `\r\n` ends one line.
+            b"#!/usr/bin/env python\r\n# coding: shift_jis\r\nimport os\r\nx = \"\xc2\x81\x5c\"; os.chdir(\"/\") #\"\r\n",
+        ];
+        for code in sources {
+            assert!(parse(code).is_err(), "{}", String::from_utf8_lossy(code));
+        }
     }
 
     #[test]
-    fn test_non_utf8_syntax_recovery() {
-        let code: &[u8] = b"# -*- coding: cp1252 -*-\nx = \x93hello\x94\n";
-        let module = parse(code).unwrap();
-        assert!(module.first_syntax_error().is_some());
+    fn test_ascii_source_under_ascii_compatible_encoding() {
+        for encoding in [
+            "latin-1",
+            "iso-latin-1",
+            "ISO_8859_15",
+            "cp1251",
+            "koi8-r",
+            "euc-jp",
+            "gbk",
+            "big5",
+            "shift_jis",
+        ] {
+            let code = format!(
+                "#!/usr/bin/env python\n# -*- coding: {encoding} -*-\nx = \"hello world\"\n"
+            );
+            check_string(code.as_bytes(), "hello world");
+        }
+    }
+
+    #[test]
+    fn test_utf8_aliases_and_bom() {
+        check_string(
+            "# coding: utf8\nx = \"caf\u{e9}\"\n".as_bytes(),
+            "caf\u{e9}",
+        );
+        check_string(b"\xef\xbb\xbf# coding: utf-8\nx = \"a\"\n", "a");
+        check_string(b"\xef\xbb\xbfx = \"a\"\n", "a");
+    }
+
+    #[test]
+    fn test_ascii_source_under_stateful_or_wide_encoding_rejected() {
+        let sources: [&[u8]; 8] = [
+            // `~{` switches to GB2312.
+            b"# coding: hz\nimport os\nx = 1 #~{~}\n",
+            // `\\` is a yen sign.
+            b"# coding: shift_jis_2004\nx = \"\\\\\"\n",
+            // A cookie after a BOM must be `utf-8` ...
+            b"\xef\xbb\xbf# coding: latin-1\nx = 1\n",
+            // ... exactly.
+            b"\xef\xbb\xbf# coding: utf8\nx = 1\n",
+            // `ESC $ B` switches to JIS X 0208.
+            b"# coding: iso-2022-jp\nimport os\nx = 1 #\x1b$B\n",
+            b"# coding: utf-16\nx = 1\n",
+            // EBCDIC.
+            b"# coding: cp037\nx = 1\n",
+            // `xn--` labels decode as Punycode.
+            b"# coding: idna\nimport xn--ls8h\n",
+        ];
+        for code in sources {
+            assert!(parse(code).is_err(), "{}", String::from_utf8_lossy(code));
+        }
+    }
+
+    /// A name resolves as `encodings.search_function` resolves it, so an alias spelled with
+    /// `.` finds the same codec, and a codec the standard library lacks is not trusted.
+    #[test]
+    fn test_ascii_source_under_unresolved_or_dotted_alias_rejected() {
+        let sources: [&[u8]; 7] = [
+            // `unicode_1_1_utf_7` once `.` reads as `_`.
+            b"# coding: unicode.1.1.utf.7\nimport os\nx = 1 #+AAo-os.chdir('/')\n",
+            b"# coding: iso.2022.jp\nx = 1\n",
+            b"# coding: utf.16be\nx = 1\n",
+            // CPython raises SyntaxError; a codec registered at runtime may rewrite the source.
+            b"# coding: utf8x\nx = 1\n",
+            b"# coding: pyxl\nx = 1\n",
+            // A dotted name that is no alias names no module either.
+            b"# coding: cp.1251\nx = 1\n",
+            b"# coding: UTF.8\nx = 1\n",
+        ];
+        for code in sources {
+            assert!(parse(code).is_err(), "{}", String::from_utf8_lossy(code));
+        }
+    }
+
+    #[test]
+    fn test_ascii_source_under_dotted_alias_of_transparent_codec() {
+        for encoding in ["ansi.x3.4.1968", "iso.ir.6", "ms.kanji"] {
+            let code = format!("# coding: {encoding}\nx = \"hello world\"\n");
+            check_string(code.as_bytes(), "hello world");
+        }
     }
 
     #[test]

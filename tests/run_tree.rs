@@ -111,4 +111,31 @@ mod tests {
         assert_eq!(implicit_imports("3.13"), Value::Null, "3.13 binds `abc`");
         assert_eq!(implicit_imports("3.14"), Value::Null, "3.14 binds `abc`");
     }
+
+    #[test]
+    fn test_run_tree_keeps_non_utf8_module_eager() {
+        let tmp = populate_temp_dir(&[("proj/user.py", "import enc\n")]);
+        let proj = tmp.path().join("proj");
+        fs::write(
+            proj.join("enc.py"),
+            b"# -*- coding: shift_jis -*-\nimport os\nx = \"\x83\x5c\"; os.chdir(\"/\") #\"\n",
+        )
+        .unwrap();
+        let output = tmp.path().join("out.json");
+
+        let args = RunTreeArgs::try_parse_from([
+            "run-tree",
+            proj.to_str().unwrap(),
+            output.to_str().unwrap(),
+        ])
+        .unwrap();
+        run(args).unwrap();
+
+        let value: Value = serde_json::from_str(&fs::read_to_string(&output).unwrap()).unwrap();
+        let lazy_eligible = value["LAZY_ELIGIBLE"]
+            .as_object()
+            .expect("LAZY_ELIGIBLE object in output JSON");
+        assert!(!lazy_eligible.contains_key("enc"), "{lazy_eligible:?}");
+        assert_eq!(lazy_eligible["user"], serde_json::json!(["enc"]));
+    }
 }

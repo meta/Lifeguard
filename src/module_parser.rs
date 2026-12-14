@@ -7,7 +7,9 @@
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
+use anyhow::Context;
 use anyhow::Result;
 use pyrefly_python::module_name::ModuleName;
 use ruff_python_ast::Mod;
@@ -16,7 +18,9 @@ use ruff_python_ast::PySourceType;
 use ruff_python_ast::name::Name;
 use ruff_python_parser::ParseOptions;
 
+use crate::codec_table;
 use crate::config::AnalysisConfig;
+use crate::hasher::AHashMap;
 use crate::pyrefly::definitions::DefinitionStyle;
 use crate::pyrefly::definitions::Definitions;
 use crate::pyrefly::sys_info::PythonVersion;
@@ -259,24 +263,148 @@ pub fn read_and_parse_source_with_version(
     is_init: bool,
     version: PythonVersion,
 ) -> Result<ParsedModule> {
-    let bytes = std::fs::read(path)?;
     let typ = file_source_type(path).unwrap_or(PySourceType::Python);
-    match String::from_utf8_lossy(&bytes) {
-        // Valid UTF-8: a real syntax error surfaces as `Err` (the module is then
-        // treated as missing downstream) rather than analyzed partially.
-        std::borrow::Cow::Borrowed(source) => {
-            let module = parse_file(source, typ, module_name, is_init, version);
-            if let Some(err) = &module.first_syntax_error {
-                anyhow::bail!("failed to parse {}: {}", module_name.as_str(), err);
-            }
-            Ok(module)
+    let source = decode_source(std::fs::read(path)?)
+        .with_context(|| format!("failed to decode {}", module_name.as_str()))?;
+    let module = parse_file(&source, typ, module_name, is_init, version);
+    if let Some(err) = &module.first_syntax_error {
+        anyhow::bail!("failed to parse {}: {}", module_name.as_str(), err);
+    }
+    Ok(module)
+}
+
+/// Decode as UTF-8; another declared encoding is only accepted for ASCII sources, and only
+/// when its standard-library codec reads every ASCII source as itself.
+fn decode_source(bytes: Vec<u8>) -> Result<String> {
+    let bom = bytes.starts_with(b"\xef\xbb\xbf");
+    let body = if bom { &bytes[3..] } else { &bytes[..] };
+    if let Some(declared) = coding_cookie(body) {
+        let tokenizer_name = tokenizer_normal_name(&declared);
+        // CPython rejects any cookie but `utf-8` after a BOM.
+        if bom && tokenizer_name != "utf-8" {
+            anyhow::bail!("source encoding `{declared}` conflicts with its UTF-8 BOM");
         }
-        // Non-UTF-8, lossily decoded: keep the best-effort AST so replacement
-        // chars don't turn otherwise-valid encoded Python into a hard failure.
-        std::borrow::Cow::Owned(source) => {
-            Ok(parse_file(&source, typ, module_name, is_init, version))
+        match resolve_codec(&tokenizer_name) {
+            Some(Codec::Utf8) => {}
+            Some(Codec::AsciiTransparent) if bytes.is_ascii() => {}
+            _ => anyhow::bail!("unsupported source encoding `{declared}`"),
         }
     }
+    Ok(String::from_utf8(bytes)?)
+}
+
+/// CPython's tokenizer `get_normal_name`.
+fn tokenizer_normal_name(declared: &str) -> String {
+    let name = declared.to_ascii_lowercase().replace('_', "-");
+    let is = |prefix: &str| name == prefix || name.starts_with(&format!("{prefix}-"));
+    if is("utf-8") {
+        "utf-8".to_owned()
+    } else if is("latin-1") || is("iso-8859-1") || is("iso-latin-1") {
+        "iso-8859-1".to_owned()
+    } else {
+        declared.to_owned()
+    }
+}
+
+/// CPython's `encodings.normalize_encoding`, lowercased as `codecs.lookup` does first.
+fn normalize_encoding(name: &str) -> String {
+    let name = name.to_ascii_lowercase();
+    name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("_")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Codec {
+    Utf8,
+    AsciiTransparent,
+    Other,
+}
+
+/// The codec `name` resolves to through `encodings.search_function`: its alias (also with
+/// `.` read as `_`), then the name itself as a module. `None` when the standard library has
+/// no such codec, including one a program would register at runtime.
+fn resolve_codec(name: &str) -> Option<Codec> {
+    static ALIASES: LazyLock<AHashMap<&str, &str>> = LazyLock::new(|| {
+        codec_table::ALIASES
+            .split_whitespace()
+            .filter_map(|pair| pair.split_once('='))
+            .collect()
+    });
+    let norm = normalize_encoding(name);
+    let aliased = ALIASES
+        .get(norm.as_str())
+        .or_else(|| ALIASES.get(norm.replace('.', "_").as_str()))
+        .copied();
+    aliased
+        .into_iter()
+        .chain([norm.as_str()])
+        .filter(|module| !module.is_empty() && !module.contains('.'))
+        .find_map(codec_module)
+}
+
+fn codec_module(module: &str) -> Option<Codec> {
+    let has = |table: &str| table.split_whitespace().any(|name| name == module);
+    if has(codec_table::UTF8) {
+        Some(Codec::Utf8)
+    } else if has(codec_table::ASCII_TRANSPARENT) {
+        Some(Codec::AsciiTransparent)
+    } else if has(codec_table::OTHER) {
+        Some(Codec::Other)
+    } else {
+        None
+    }
+}
+
+/// The PEP 263 declaration on line 1, or on line 2 after a blank or comment line.
+fn coding_cookie(bytes: &[u8]) -> Option<String> {
+    let (first, rest) = split_line(bytes);
+    if let Some(cookie) = line_cookie(first) {
+        return Some(cookie);
+    }
+    let first = first.trim_ascii_start();
+    if !first.is_empty() && !first.starts_with(b"#") {
+        return None;
+    }
+    line_cookie(split_line(rest?).0)
+}
+
+/// Split at the first `\r\n`, `\r` or `\n`, as CPython does.
+fn split_line(bytes: &[u8]) -> (&[u8], Option<&[u8]>) {
+    let Some(end) = bytes.iter().position(|&b| b == b'\n' || b == b'\r') else {
+        return (bytes, None);
+    };
+    let next = if bytes[end..].starts_with(b"\r\n") {
+        end + 2
+    } else {
+        end + 1
+    };
+    (&bytes[..end], Some(&bytes[next..]))
+}
+
+/// `^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)`
+fn line_cookie(line: &[u8]) -> Option<String> {
+    let comment = line
+        .iter()
+        .position(|&b| !matches!(b, b' ' | b'\t' | b'\x0c'))
+        .filter(|&i| line[i] == b'#')?;
+    let mut rest = &line[comment..];
+    while let Some(at) = rest.windows(6).position(|w| w == b"coding") {
+        rest = &rest[at + 6..];
+        let Some(value) = rest.strip_prefix(b":").or_else(|| rest.strip_prefix(b"=")) else {
+            continue;
+        };
+        let value = value.trim_ascii_start();
+        let len = value
+            .iter()
+            .take_while(|&&b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            .count();
+        if len > 0 {
+            return Some(String::from_utf8_lossy(&value[..len]).into_owned());
+        }
+    }
+    None
 }
 
 /// Sorted byte offsets of every `\n` in `source`. Scans raw bytes, not `chars()`, so offsets match

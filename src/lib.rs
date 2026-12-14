@@ -11,6 +11,7 @@ pub mod builtins;
 pub mod cache;
 mod cache_wire;
 pub mod class;
+mod codec_table;
 pub mod commands;
 pub mod config;
 pub mod csr_graph;
