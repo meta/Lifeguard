@@ -138,4 +138,26 @@ mod tests {
         assert!(!lazy_eligible.contains_key("enc"), "{lazy_eligible:?}");
         assert_eq!(lazy_eligible["user"], serde_json::json!(["enc"]));
     }
+
+    #[test]
+    fn test_run_tree_survives_deeply_nested_expression() {
+        // 9,000 terms nest the AST 9,000 deep; CPython 3.12 and 3.14 both compile it.
+        let deep = format!(
+            "import os\nx = {}\nos.chdir('/')\n",
+            ["1"; 9000].join(" + ")
+        );
+        let tmp = populate_temp_dir(&[("proj/user.py", "import deep\n"), ("proj/deep.py", &deep)]);
+        let output = tmp.path().join("out.json");
+
+        let args = RunTreeArgs::try_parse_from([
+            "run-tree",
+            tmp.path().join("proj").to_str().unwrap(),
+            output.to_str().unwrap(),
+        ])
+        .unwrap();
+        run(args).unwrap();
+
+        let value: Value = serde_json::from_str(&fs::read_to_string(&output).unwrap()).unwrap();
+        assert_eq!(value["LAZY_ELIGIBLE"]["user"], serde_json::json!(["deep"]));
+    }
 }

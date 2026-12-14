@@ -190,6 +190,24 @@ fn run_local_pipeline(
     options: &Options,
     pruned_main_module: Option<ModuleName>,
 ) -> Result<WholeProgramFacts> {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(rayon::current_num_threads())
+        .stack_size(AST_WORKER_STACK_SIZE)
+        .build()?;
+    pool.install(|| run_ast_passes(src_map, root_dir, mode, options, pruned_main_module))
+}
+
+/// AST passes recurse once per nesting level: on rayon's default 2 MiB stack an 8,000-term
+/// `+` chain, which CPython compiles, overflows. Only touched pages are committed.
+const AST_WORKER_STACK_SIZE: usize = 32 << 20;
+
+fn run_ast_passes(
+    src_map: SourceMap,
+    root_dir: &std::path::Path,
+    mode: ExecutionMode,
+    options: &Options,
+    pruned_main_module: Option<ModuleName>,
+) -> Result<WholeProgramFacts> {
     let config = AnalysisConfig::with_python_version(options.python_version, pruned_main_module);
 
     let sources = time("Building sources", || {
