@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 
 use anyhow::Result;
+use anyhow::anyhow;
 use clap::Parser;
 use ruff_python_ast::PySourceType;
 
@@ -34,6 +35,8 @@ pub struct ShowEffectsArgs {
 pub fn run(args: ShowEffectsArgs) -> Result<()> {
     let module_name = ModuleName::from_str("current_module");
     let path = args.input_file;
+    let typ = module_parser::file_source_type(&path)
+        .ok_or_else(|| anyhow!("{} is not a .py or .pyi file", path.display()))?;
     let source = std::fs::read_to_string(&path)?;
 
     let python_version = parse_python_version(&args.python_version)?;
@@ -42,7 +45,6 @@ pub fn run(args: ShowEffectsArgs) -> Result<()> {
     let sources = TestSources::new(&[("current_module", &source)]);
     let (import_graph, exports, _) = ImportGraph::make_with_exports(&sources, &config);
 
-    let typ = module_parser::file_source_type(&path).unwrap();
     let is_init = path
         .file_name()
         .is_some_and(|f| f == "__init__.py" || f == "__init__.pyi");

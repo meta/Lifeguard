@@ -14,6 +14,8 @@ mod tests {
     use lifeguard::commands::read_msgpack;
     use lifeguard::commands::run_tree::RunTreeArgs;
     use lifeguard::commands::run_tree::run;
+    use lifeguard::commands::show_effects;
+    use lifeguard::commands::show_effects::ShowEffectsArgs;
     use lifeguard::test_lib::populate_temp_dir;
     use serde_json::Value;
 
@@ -159,5 +161,14 @@ mod tests {
 
         let value: Value = serde_json::from_str(&fs::read_to_string(&output).unwrap()).unwrap();
         assert_eq!(value["LAZY_ELIGIBLE"]["user"], serde_json::json!(["deep"]));
+    }
+
+    #[test]
+    fn test_show_effects_rejects_non_python_file() {
+        let tmp = populate_temp_dir(&[("module.txt", "x = 1\n")]);
+        let path = tmp.path().join("module.txt");
+        let args =
+            ShowEffectsArgs::try_parse_from(["show-effects", path.to_str().unwrap()]).unwrap();
+        assert!(show_effects::run(args).is_err());
     }
 }
