@@ -23,6 +23,7 @@ use crate::cache::ReduceWorkspace;
 use crate::cache::ResolvedCache;
 use crate::commands::OutputFormat;
 use crate::commands::analyze_library::build_cache;
+use crate::commands::install_rayon_pool;
 use crate::commands::write_json;
 use crate::commands::write_msgpack;
 use crate::hasher::AHashSet;
@@ -36,6 +37,23 @@ use crate::tracing::time;
 
 /// How many list entries `--explain` prints before truncating.
 const EXPLAIN_LIMIT: usize = 20;
+
+/// Caches per worker thread. Past this width, more threads add CPU but not speed.
+const CACHES_PER_THREAD: usize = 100;
+
+/// Pool bounds: small reduces still load in parallel; past the cap, wall time stops improving.
+const MIN_THREADS: usize = 8;
+const MAX_THREADS: usize = 32;
+
+/// Threads for a reduce over `caches` inputs on a host with `available` cores.
+///
+/// Rayon's default pool is one thread per core, and RE reserves CPU by observed
+/// usage, so threads past the reduce's useful width only make it queue longer.
+fn pool_size(caches: usize, available: usize) -> usize {
+    (caches / CACHES_PER_THREAD)
+        .clamp(MIN_THREADS, MAX_THREADS)
+        .min(available)
+}
 
 #[derive(Parser)]
 pub struct AnalyzeBinaryArgs {
@@ -91,6 +109,12 @@ pub fn run(args: AnalyzeBinaryArgs) -> Result<()> {
         !cache_paths.is_empty() || !args.source_dbs.is_empty(),
         "no cache paths or source DBs provided"
     );
+
+    let available = std::thread::available_parallelism().map_or(1, |n| n.get());
+    install_rayon_pool(pool_size(
+        cache_paths.len() + args.source_dbs.len(),
+        available,
+    ));
 
     let python_version = parse_python_version(&args.python_version)?;
     let (loaded, analyzed) = rayon::join(
@@ -352,6 +376,27 @@ mod tests {
         explain_module(&mut out, &resolved, &analysis, ModuleName::from_str(target))
             .expect("writing to a Vec should not fail");
         String::from_utf8(out).expect("explain output should be UTF-8")
+    }
+
+    #[test]
+    fn width_tracks_cache_count() {
+        assert_eq!(pool_size(1_820, 176), 18, "1820 caches / 100 per thread");
+    }
+
+    #[test]
+    fn small_binary_gets_the_floor() {
+        assert_eq!(pool_size(261, 176), MIN_THREADS);
+    }
+
+    #[test]
+    fn large_binary_is_capped() {
+        assert_eq!(pool_size(32_392, 176), MAX_THREADS);
+    }
+
+    #[test]
+    fn host_width_wins_over_the_floor() {
+        assert_eq!(pool_size(261, 4), 4);
+        assert_eq!(pool_size(32_392, 4), 4);
     }
 
     #[test]
