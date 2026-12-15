@@ -1732,6 +1732,37 @@ class Child(Base[int]):
     }
 
     #[test]
+    fn a_module_level_global_does_not_turn_a_definition_into_an_alias() {
+        let impl_ = r#"
+            import os
+
+            def y():
+                os.environ["A"] = "1"
+        "#;
+        // `global` is a no-op at module scope, so the harmless `def` is what runs.
+        let facade = r#"
+            from impl_ import y
+
+            global x
+            x = y
+
+            def x():
+                pass
+        "#;
+        let app = r#"
+            from facade import x
+
+            x()
+        "#;
+        let modules = vec![("impl_", impl_), ("facade", facade), ("app", app)];
+        assert_passing(
+            &run_lifeguard_analysis(&modules),
+            vec!["app", "facade", "impl_"],
+        );
+        assert_paths_agree_sharded(&modules);
+    }
+
+    #[test]
     fn assigned_alias_imported_directly_resolves_to_its_definition() {
         let deco_impl = r#"
             def decorate(cls):

@@ -44,7 +44,6 @@ use crate::pyrefly::definitions::MutableCaptureKind;
 use crate::pyrefly::definitions::ScopedDefinition;
 use crate::stubs::Stubs;
 use crate::traits::DefinitionExt;
-use crate::traits::DefinitionsExt;
 use crate::traits::ExprExt;
 use crate::traits::ModuleNameExt;
 
@@ -513,7 +512,15 @@ impl<'a> CombinedDefinitionClassBuilder<'a> {
         let scope = self.cursor.scope();
 
         // Extract definitions for this scope (DefinitionTable)
-        let defs = Definitions::make(body, self.module_name, self.is_init, self.config);
+        let module_scope = scope == self.module_name;
+        let defs = Definitions::new_scope(
+            body,
+            self.module_name,
+            self.is_init,
+            false, /* is_stub */
+            module_scope,
+            self.config,
+        );
         self.definitions_map.insert(scope, defs);
 
         if self.cursor.in_eager_scope() {

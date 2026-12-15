@@ -44,6 +44,19 @@ def f():
     }
 
     #[test]
+    fn a_module_level_global_is_a_no_op() {
+        let code = r#"
+global a
+a = 10
+
+def f():
+    global a
+    a = 20  # E: global-var-assign
+"#;
+        check_effects(code);
+    }
+
+    #[test]
     fn test_global_var_subscript_assignment() {
         let code = r#"
 a = [1, 2, 3]

@@ -20,15 +20,12 @@ use ruff_python_ast::ExprName;
 use ruff_python_ast::ExprSubscript;
 use ruff_python_ast::ModModule;
 use ruff_python_ast::PySourceType;
-use ruff_python_ast::Stmt;
 use ruff_python_ast::name::Name;
 use ruff_python_parser::ParseError;
 use ruff_text_size::TextSize;
 
-use crate::config::AnalysisConfig;
 use crate::pyrefly::definitions::Definition;
 use crate::pyrefly::definitions::DefinitionStyle;
-use crate::pyrefly::definitions::Definitions;
 use crate::pyrefly::sys_info::PythonPlatform;
 use crate::pyrefly::sys_info::PythonVersion;
 use crate::pyrefly::sys_info::SysInfo;
@@ -96,16 +93,6 @@ impl DefinitionExt for Definition {
             DefinitionStyle::Annotated(SymbolKind::Class, _)
                 | DefinitionStyle::Unannotated(SymbolKind::Class)
         )
-    }
-}
-
-pub trait DefinitionsExt {
-    fn make(x: &[Stmt], module_name: ModuleName, is_init: bool, config: &AnalysisConfig) -> Self;
-}
-
-impl DefinitionsExt for Definitions {
-    fn make(x: &[Stmt], module_name: ModuleName, is_init: bool, config: &AnalysisConfig) -> Self {
-        Self::new(x, module_name, is_init, false /* is_stub */, config)
     }
 }
 

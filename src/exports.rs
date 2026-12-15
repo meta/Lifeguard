@@ -1386,6 +1386,35 @@ x = 1
     }
 
     #[test]
+    fn a_module_level_global_does_not_hide_the_definition_it_names() {
+        use crate::config::AnalysisConfig;
+        use crate::test_lib::TestSources;
+        let b = "def escape(): ...\ndef y(): ...\n";
+        let explicit = "global escape\nfrom b import escape\ndef escape(): ...\n";
+        let star = "global escape\nfrom b import *\ndef escape(): ...\n";
+        let alias = "from b import y\nglobal escape\nescape = y\ndef escape(): ...\n";
+        let sources = TestSources::new(&[
+            ("explicit", explicit),
+            ("star", star),
+            ("alias", alias),
+            ("b", b),
+        ]);
+        let exports = ImportGraph::make_with_exports(&sources, &AnalysisConfig::default()).1;
+
+        for module in ["explicit", "star", "alias"] {
+            assert!(
+                exports.is_known_symbol(&ModuleName::from_str(&format!("{module}.escape"))),
+                "`global` is a no-op at module scope, so `{module}` still defines `escape`"
+            );
+            assert!(
+                !exports.is_re_export(&attr(module, "escape")),
+                "the live `def` in `{module}` must keep the import from re-exporting `escape`"
+            );
+            assert_eq!(exports.get_assigned_alias(&attr(module, "escape")), None);
+        }
+    }
+
+    #[test]
     fn test_star_reexport_basic() {
         // `from b import *` re-exports every public name of b under a.
         let b = "class C: ...\ndef f(): ...\nx = 1\n";

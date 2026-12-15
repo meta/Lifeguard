@@ -223,6 +223,7 @@ struct DefinitionsBuilder<'a> {
     module_name: ModuleName,
     is_init: bool,
     is_stub: bool,
+    module_scope: bool,
     config: &'a AnalysisConfig,
     inner: Definitions,
 }
@@ -267,11 +268,25 @@ impl Definitions {
         is_stub: bool,
         config: &AnalysisConfig,
     ) -> Self {
+        Self::new_scope(x, module_name, is_init, is_stub, true, config)
+    }
+
+    /// LIFEGUARD: [`Self::new`] for any scope; `module_scope` is false for a class or
+    /// function body, where `global` rebinds a name to the module.
+    pub fn new_scope(
+        x: &[Stmt],
+        module_name: ModuleName,
+        is_init: bool,
+        is_stub: bool,
+        module_scope: bool,
+        config: &AnalysisConfig,
+    ) -> Self {
         let mut builder = DefinitionsBuilder {
             module_name,
             config,
             is_init,
             is_stub,
+            module_scope,
             inner: Definitions::default(),
         };
         builder.stmts(x);
@@ -585,6 +600,9 @@ impl<'a> DefinitionsBuilder<'a> {
                     );
                 }
             }
+            // LIFEGUARD: a no-op at module scope, where recording it as the lowest style
+            // would hide a live `def` of the name.
+            Stmt::Global(_) if self.module_scope => {}
             Stmt::Global(x) => {
                 for name in &x.names {
                     self.add_name(
@@ -1177,14 +1195,13 @@ del (y := {"x": 42})["x"]
     fn test_unused_mutable_captures() {
         // These are illegal at the top-level, but they can occur in functions
         // and the definitions extraction works the same way.
-        let defs = calculate_unranged_definitions(
-            r#"
-global x
-nonlocal y
-x = 5
-"#,
+        let defs = Definitions::new_scope(
+            &Ast::parse_py("global x\nnonlocal y\nx = 5\n").0.body,
             ModuleName::from_str("derp"),
             true,
+            false, /* is_stub */
+            false, /* module_scope */
+            &AnalysisConfig::default(),
         );
         assert_definition_names(&defs, &["x", "y"]);
         let x = defs.definitions.get(&Name::new_static("x")).unwrap();
