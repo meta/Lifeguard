@@ -632,4 +632,51 @@ class Foo:
 "#;
         check(code);
     }
+
+    #[test]
+    fn test_decorator_on_reexported_class() {
+        let origin = r#"
+registry = {}
+
+class Memo:
+    @classmethod
+    def memoize(cls, fn):
+        def wrapper(self):
+            self.result = fn(self)
+            return self.result
+        return wrapper
+
+    @classmethod
+    def track(cls, fn):
+        registry[fn] = True
+        return fn
+
+    @classmethod
+    def register(cls, target):
+        target["seen"] = True
+        return lambda fn: fn
+"#;
+        let app = r#"
+from facade import Memo
+from origin import registry
+
+class Query:
+    @Memo.memoize
+    def key(self):
+        return 1
+
+@Memo.track  # E: unsafe-decorator-call
+def tracked():
+    pass
+
+@Memo.register(registry)  # E: imported-var-argument
+def handler():
+    pass
+"#;
+        check_all(vec![
+            ("origin", origin),
+            ("facade", "from origin import Memo"),
+            ("app", app),
+        ]);
+    }
 }

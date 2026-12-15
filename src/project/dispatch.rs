@@ -55,10 +55,20 @@ fn method_receiver_offset(method: &ModuleName, classes: &ClassTable, bound: bool
     })
 }
 
-/// The definition a re-export or assigned alias stands for, or `name` when it
-/// is neither.
-fn alias_target(re_exports: &AHashMap<ModuleName, ModuleName>, name: ModuleName) -> ModuleName {
-    re_exports.get(&name).copied().unwrap_or(name)
+/// Resolve a re-export, assigned alias, or method on a re-exported class.
+fn alias_target(
+    re_exports: &AHashMap<ModuleName, ModuleName>,
+    classes: &ClassTable,
+    name: ModuleName,
+) -> Option<ModuleName> {
+    if let Some(target) = re_exports.get(&name) {
+        // A re-exported name has no effects of its own; its definition does.
+        return Some(*target);
+    }
+    let (owner, method) = name.split_attr()?;
+    let target = re_exports.get(&owner)?;
+    let member = target.append(&method);
+    method_receiver_offset(&member, classes, false).map(|_| member)
 }
 
 /// Yield each `(callee, arg_offset)` a call binds to: the function(s) whose
@@ -70,7 +80,7 @@ pub(super) fn iter_callees<'a>(
     classes: &'a ClassTable,
     re_exports: &AHashMap<ModuleName, ModuleName>,
 ) -> impl Iterator<Item = (ModuleName, usize)> + 'a {
-    let name = alias_target(re_exports, eff.name);
+    let name = alias_target(re_exports, classes, eff.name).unwrap_or(eff.name);
     let is_method = matches!(
         eff.kind,
         EffectKind::MethodCall | EffectKind::UnboundMethodCall | EffectKind::SuperMethodCall
@@ -105,7 +115,10 @@ pub(super) fn iter_callees<'a>(
             // consider both to avoid missing a mutated parameter.
             None => (Some(0), Some(1)),
         },
-        _ => (Some(0), None),
+        _ => (
+            Some(method_receiver_offset(&name, classes, false).unwrap_or(0)),
+            None,
+        ),
     };
     let single = offset
         .into_iter()
@@ -144,9 +157,8 @@ impl ProjectInfo {
         if self.functions.contains_key(&call_name) || self.classes.contains(&call_name) {
             return Some(call_name);
         }
-        if let Some(target) = self.re_exports.get(&call_name) {
-            // A re-exported name has no effects of its own; its definition does.
-            return Some(*target);
+        if let Some(target) = alias_target(&self.re_exports, &self.classes, call_name) {
+            return Some(target);
         }
         let (class, method) = name.split_attr()?;
         if !self.classes.contains(&class) {
