@@ -131,7 +131,7 @@ You can generate this automatically using `cargo run -- gen-source-db` (see [Run
 
 ## Output Format
 
-Lifeguard writes a JSON file with three fields:
+Lifeguard writes a JSON file with three fields. `--output-format msgpack` writes the same structure as [MessagePack](https://msgpack.org) instead, which a runtime that loads it at every interpreter start decodes without the parse buffers a fast JSON parser reserves; `lifeguard msgpack-to-json <OUTPUT_PATH>` prints such a file as JSON.
 
 ```json
 {

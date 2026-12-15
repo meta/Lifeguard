@@ -1,6 +1,7 @@
 # Enabling lazy imports at runtime
 
-Run Lifeguard against your program, then pass its JSON output to
+Run Lifeguard against your program, then pass its output (JSON, or MessagePack with
+`--output-format msgpack`) to
 `lifeguard.initialize()` before application imports and before
 starting threads. Regenerate the analysis whenever the source or dependencies
 change.
@@ -39,7 +40,7 @@ are installed. `mode="normal"` respects explicit lazy syntax and
 `__lazy_modules__` opt-ins without globally deferring ordinary imports. A
 successful call replaces any previous filter in that interpreter.
 
-Unsupported Python, unreadable or malformed JSON, and invalid modes return
+Unsupported Python, an unreadable or malformed analysis, and invalid modes return
 `False` and report the reason to stderr on a best-effort basis. Input failures
 leave configuration untouched. Installation failures restore the previous mode,
 and the previous filter only once the mode is back; otherwise Lifeguard's filter
@@ -65,7 +66,7 @@ one failure per installation, rather than once per import.
 | Immediate parent of dotted `X` is in `LOAD_IMPORTS_EAGERLY` | Eager |
 | Otherwise | Lazy |
 
-The analysis JSON must contain both `LAZY_ELIGIBLE` and `LOAD_IMPORTS_EAGERLY`,
+The analysis must contain both `LAZY_ELIGIBLE` and `LOAD_IMPORTS_EAGERLY`,
 including an empty list if there are no importer exclusions. Eligibility requires
 a key in `LAZY_ELIGIBLE` whose listed dependencies are all
 present in `sys.modules`, non-`None`, and finished initializing. Dependencies are
