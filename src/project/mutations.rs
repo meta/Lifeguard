@@ -119,6 +119,7 @@ pub(super) fn compute_mutated_params(
     effect_table: &EffectTable,
     functions: &AHashMap<ModuleName, ModuleName>,
     classes: &ClassTable,
+    class_bases: &AHashMap<ModuleName, Vec<ModuleName>>,
     analysis_map: &AnalysisMap,
     re_exports: &AHashMap<ModuleName, ModuleName>,
 ) -> AHashMap<ModuleName, AHashSet<ModuleName>> {
@@ -153,7 +154,7 @@ pub(super) fn compute_mutated_params(
                     }
                     // A call may bind to several callees (a constructor's
                     // __init__/__new__); resolve each owner's parameter names once.
-                    for (owner, arg_offset) in iter_callees(eff, classes, re_exports) {
+                    for (owner, arg_offset) in iter_callees(eff, classes, class_bases, re_exports) {
                         let owner_param_names = functions
                             .get(&owner)
                             .and_then(|module| analysis_map.get(module))

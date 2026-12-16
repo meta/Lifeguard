@@ -43,22 +43,48 @@ fn constructor_method_names(
         .chain(CONSTRUCTOR_METHODS.map(|method| cls_name.append_str(method)))
 }
 
-/// Number of implicit leading parameters (the receiver) for a method call.
-/// Returns `None` when the method's kind is unknown (e.g. class could not be resolved).
-fn method_receiver_offset(method: &ModuleName, classes: &ClassTable, bound: bool) -> Option<usize> {
-    let (class, leaf) = method.split_attr()?;
-    Some(match classes.lookup(&class)?.get_field(&leaf)?.kind {
-        FieldKind::StaticMethod => 0,
-        FieldKind::ClassMethod => 1,
-        FieldKind::InstanceMethod => usize::from(bound),
-        _ => return None,
-    })
+/// The method `name` calls and its kind: its class's own definition, else the
+/// nearest one along the MRO, following a re-exported class to its definition.
+fn lookup_method<'c>(
+    name: ModuleName,
+    classes: &'c ClassTable,
+    class_bases: &AHashMap<ModuleName, Vec<ModuleName>>,
+    re_exports: &AHashMap<ModuleName, ModuleName>,
+) -> Option<(ModuleName, &'c FieldKind)> {
+    let (class, leaf) = name.split_attr()?;
+    let (class, cls, aliased) = match classes.lookup(&class) {
+        Some(cls) => (class, cls, false),
+        None => {
+            let target = *re_exports.get(&class)?;
+            (target, classes.lookup(&target)?, true)
+        }
+    };
+    if let Some(field) = cls.get_field(&leaf) {
+        let method = if aliased { class.append(&leaf) } else { name };
+        return Some((method, &field.kind));
+    }
+    // c3_linearize allocates, so skip classes without bases as `resolve_inherited` does.
+    if !class_bases.contains_key(&class) {
+        return None;
+    }
+    c3_linearize(class_bases, &class)
+        .into_iter()
+        .skip(1)
+        .find_map(|base| {
+            let kind = &classes.lookup(&base)?.get_field(&leaf)?.kind;
+            Some((base.append(&leaf), kind))
+        })
 }
 
-/// The definition a re-export or assigned alias stands for, or `name` when it
-/// is neither.
-fn alias_target(re_exports: &AHashMap<ModuleName, ModuleName>, name: ModuleName) -> ModuleName {
-    re_exports.get(&name).copied().unwrap_or(name)
+/// Number of implicit leading parameters (the receiver) a call to a method of
+/// `kind` skips, or `None` when `kind` is not callable as a method.
+fn receiver_offset(kind: &FieldKind, bound: bool) -> Option<usize> {
+    match kind {
+        FieldKind::StaticMethod => Some(0),
+        FieldKind::ClassMethod => Some(1),
+        FieldKind::InstanceMethod => Some(usize::from(bound)),
+        _ => None,
+    }
 }
 
 /// Yield each `(callee, arg_offset)` a call binds to: the function(s) whose
@@ -68,9 +94,10 @@ fn alias_target(re_exports: &AHashMap<ModuleName, ModuleName>, name: ModuleName)
 pub(super) fn iter_callees<'a>(
     eff: &'a Effect,
     classes: &'a ClassTable,
+    class_bases: &AHashMap<ModuleName, Vec<ModuleName>>,
     re_exports: &AHashMap<ModuleName, ModuleName>,
 ) -> impl Iterator<Item = (ModuleName, usize)> + 'a {
-    let name = alias_target(re_exports, eff.name);
+    let name = re_exports.get(&eff.name).copied().unwrap_or(eff.name);
     let is_method = matches!(
         eff.kind,
         EffectKind::MethodCall | EffectKind::UnboundMethodCall | EffectKind::SuperMethodCall
@@ -85,27 +112,31 @@ pub(super) fn iter_callees<'a>(
         .flatten()
         .map(|method| (method, 1));
 
-    // Method / plain function calls resolve to a single callee (`eff.name`) at
-    // one or two offsets; empty for constructor calls.
+    let method = (!is_constructor)
+        .then(|| lookup_method(name, classes, class_bases, re_exports))
+        .flatten();
+    let name = method.map_or(name, |(method, _)| method);
+    let offset_of = |bound| method.and_then(|(_, kind)| receiver_offset(kind, bound));
+
+    // Method / plain function calls resolve to a single callee at one or two
+    // offsets; empty for constructor calls.
     let (offset, extra_offset) = match eff.kind {
         _ if is_constructor => (None, None),
         // A `super()` call is bound, and its recorded name is the caller's own
         // method, whose signature an override mirrors.
-        EffectKind::MethodCall | EffectKind::SuperMethodCall => {
-            match method_receiver_offset(&name, classes, true) {
-                Some(offset) => (Some(offset), None),
-                // Unknown kind (e.g. a builtin / third-party class): assume an
-                // implicit receiver, as bound calls usually have one.
-                None => (Some(1), None),
-            }
-        }
-        EffectKind::UnboundMethodCall => match method_receiver_offset(&name, classes, false) {
+        EffectKind::MethodCall | EffectKind::SuperMethodCall => match offset_of(true) {
+            Some(offset) => (Some(offset), None),
+            // Unknown kind (e.g. a builtin / third-party class): assume an
+            // implicit receiver, as bound calls usually have one.
+            None => (Some(1), None),
+        },
+        EffectKind::UnboundMethodCall => match offset_of(false) {
             Some(offset) => (Some(offset), None),
             // Unknown kind: the receiver may be explicit (0) or implicit (1), so
             // consider both to avoid missing a mutated parameter.
             None => (Some(0), Some(1)),
         },
-        _ => (Some(0), None),
+        _ => (Some(offset_of(false).unwrap_or(0)), None),
     };
     let single = offset
         .into_iter()
@@ -133,7 +164,7 @@ impl ProjectInfo {
         &'a self,
         eff: &'a Effect,
     ) -> impl Iterator<Item = (ModuleName, usize)> + 'a {
-        iter_callees(eff, &self.classes, &self.re_exports)
+        iter_callees(eff, &self.classes, &self.class_bases, &self.re_exports)
     }
 
     pub(super) fn resolve_callable(&self, name: &ModuleName) -> Option<ModuleName> {
@@ -149,10 +180,14 @@ impl ProjectInfo {
             return Some(*target);
         }
         let (class, method) = name.split_attr()?;
-        if !self.classes.contains(&class) {
+        if self.classes.contains(&class) {
+            return self.resolve_inherited(&class, method.as_str());
+        }
+        let target = self.re_exports.get(&class)?;
+        if !self.classes.contains(target) {
             return None;
         }
-        self.resolve_inherited(&class, method.as_str())
+        self.resolve_callable(&target.append(&method))
     }
 
     /// The nearest ancestor's definition of `method`, skipping `class`'s own.

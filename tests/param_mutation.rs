@@ -308,6 +308,30 @@ C.make(A)  # E: imported-var-argument
     }
 
     #[test]
+    fn test_inherited_classmethod_call_imported_arg() {
+        let base = r#"
+class Parent:
+    @classmethod
+    def make(cls, x):
+        x["k"] = 1
+
+class Child(Parent):
+    pass
+"#;
+        let app = r#"
+from foo import A
+from base import Child
+
+class Local(Child):
+    pass
+
+Child.make(A)  # E: imported-var-argument
+Local.make(A)  # E: imported-var-argument
+"#;
+        check_all(vec![("base", base), ("app", app)]);
+    }
+
+    #[test]
     fn test_bound_staticmethod_call_imported_arg() {
         // A staticmethod has no implicit receiver even when called bound, so the
         // imported `A` is at explicit arg 0, mapping to mutated parameter `x`.

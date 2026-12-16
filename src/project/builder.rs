@@ -242,15 +242,6 @@ impl ProjectInfo {
                     || build_nested_functions_map(&analysis_map),
                 )
             });
-        let mutated_params = time("    Computing mutated params", || {
-            compute_mutated_params(
-                &effect_table,
-                &functions,
-                &classes,
-                &analysis_map,
-                &re_exports,
-            )
-        });
         // `class C(pkg.Base)` names the re-export; dispatch needs the class it names.
         if !re_exports.is_empty() {
             time("    Renaming re-exported bases", || {
@@ -259,6 +250,16 @@ impl ProjectInfo {
         }
         let class_bases = time("    Indexing class bases", || {
             classes.base_edges().into_iter().collect()
+        });
+        let mutated_params = time("    Computing mutated params", || {
+            compute_mutated_params(
+                &effect_table,
+                &functions,
+                &classes,
+                &class_bases,
+                &analysis_map,
+                &re_exports,
+            )
         });
         Self {
             analysis_map,
