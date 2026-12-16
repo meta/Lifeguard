@@ -19,11 +19,7 @@ from _csv import (
 
 if sys.version_info >= (3, 12):
     from _csv import QUOTE_NOTNULL as QUOTE_NOTNULL, QUOTE_STRINGS as QUOTE_STRINGS
-if sys.version_info >= (3, 10):
-    from _csv import Reader, Writer
-else:
-    from _csv import _reader as Reader, _writer as Writer
-
+from _csv import Reader, Writer
 from _typeshed import SupportsWrite
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from types import GenericAlias
@@ -58,6 +54,10 @@ if sys.version_info < (3, 13):
 
 _T = TypeVar("_T")
 
+# Note that this is often the wrong class: it is only useful for sub-classing
+# (e.g. csv.excel). Dialect objects returned at runtime, such as the return
+# value of get_dialect(), are usually _csv.Dialect, which is not a subclass
+# of csv.Dialect.
 class Dialect:
     delimiter: str
     quotechar: str | None
@@ -80,6 +80,7 @@ class DictReader(Generic[_T]):
     reader: Reader
     dialect: _DialectLike
     line_num: int
+
     @overload
     def __init__(
         self,
@@ -116,10 +117,17 @@ class DictReader(Generic[_T]):
         quoting: _QuotingType = 0,
         strict: bool = False,
     ) -> None: ...
+
     def __iter__(self) -> Self: no_effects()
     def __next__(self) -> dict[_T | Any, str | Any]: ...
     if sys.version_info >= (3, 12):
-        def __class_getitem__(cls, item: Any, /) -> GenericAlias: no_effects()
+        def __class_getitem__(cls, item: Any, /) -> GenericAlias:
+            """
+            Represent a PEP 585 generic type
+
+            E.g. for t = list[int], t.__origin__ is list and t.__args__ is (int,).
+            """
+            no_effects()
 
 class DictWriter(Generic[_T]):
     fieldnames: Collection[_T]
@@ -147,7 +155,13 @@ class DictWriter(Generic[_T]):
     def writerow(self, rowdict: Mapping[_T, Any]) -> Any: unsafe()
     def writerows(self, rowdicts: Iterable[Mapping[_T, Any]]) -> None: unsafe()
     if sys.version_info >= (3, 12):
-        def __class_getitem__(cls, item: Any, /) -> GenericAlias: no_effects()
+        def __class_getitem__(cls, item: Any, /) -> GenericAlias:
+            """
+            Represent a PEP 585 generic type
+
+            E.g. for t = list[int], t.__origin__ is list and t.__args__ is (int,).
+            """
+            no_effects()
 
 class Sniffer:
     preferred: list[str]

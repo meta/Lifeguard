@@ -8,7 +8,7 @@
 # nor `float` as a subtype of `numbers.Real`, etc.)
 
 from abc import ABCMeta, abstractmethod
-from typing import ClassVar, Literal, Protocol, overload
+from typing import ClassVar, Literal, Protocol, overload, type_check_only
 
 __all__ = ["Number", "Complex", "Real", "Rational", "Integral"]
 
@@ -22,6 +22,7 @@ __all__ = ["Number", "Complex", "Real", "Rational", "Integral"]
 # NOTE: We can't include `__complex__` here,
 # as we want `int` to be seen as a subtype of `_ComplexLike`,
 # and `int.__complex__` does not exist :(
+@type_check_only
 class _ComplexLike(Protocol):
     def __neg__(self) -> _ComplexLike: ...
     def __pos__(self) -> _ComplexLike: ...
@@ -29,6 +30,7 @@ class _ComplexLike(Protocol):
 
 # _RealLike is a structural-typing approximation
 # of the `Real` ABC, which is not (and cannot be) a protocol
+@type_check_only
 class _RealLike(_ComplexLike, Protocol):
     def __trunc__(self) -> _IntegralLike: ...
     def __floor__(self) -> _IntegralLike: ...
@@ -41,6 +43,7 @@ class _RealLike(_ComplexLike, Protocol):
 
 # _IntegralLike is a structural-typing approximation
 # of the `Integral` ABC, which is not (and cannot be) a protocol
+@type_check_only
 class _IntegralLike(_RealLike, Protocol):
     def __invert__(self) -> _IntegralLike: ...
     def __int__(self) -> int: ...
@@ -58,21 +61,35 @@ class _IntegralLike(_RealLike, Protocol):
 #################
 
 class Number(metaclass=ABCMeta):
+    __slots__ = ()
     @abstractmethod
     def __hash__(self) -> int: ...
 
 # See comment at the top of the file
 # for why some of these return types are purposefully vague
 class Complex(Number, _ComplexLike):
+    __slots__ = ()
     @abstractmethod
     def __complex__(self) -> complex: ...
     def __bool__(self) -> bool: ...
     @property
     @abstractmethod
-    def real(self) -> _RealLike: ...
+    def real(self) -> _RealLike:
+        """
+        Retrieve the real component of this number.
+
+        This should subclass Real.
+        """
+        ...
     @property
     @abstractmethod
-    def imag(self) -> _RealLike: ...
+    def imag(self) -> _RealLike:
+        """
+        Retrieve the imaginary component of this number.
+
+        This should subclass Real.
+        """
+        ...
     @abstractmethod
     def __add__(self, other) -> _ComplexLike: ...
     @abstractmethod
@@ -106,6 +123,7 @@ class Complex(Number, _ComplexLike):
 # See comment at the top of the file
 # for why some of these return types are purposefully vague
 class Real(Complex, _RealLike):
+    __slots__ = ()
     @abstractmethod
     def __float__(self) -> float: ...
     @abstractmethod
@@ -114,12 +132,14 @@ class Real(Complex, _RealLike):
     def __floor__(self) -> _IntegralLike: ...
     @abstractmethod
     def __ceil__(self) -> _IntegralLike: ...
+
     @abstractmethod
     @overload
     def __round__(self, ndigits: None = None) -> _IntegralLike: ...
     @abstractmethod
     @overload
     def __round__(self, ndigits: int) -> _RealLike: ...
+
     def __divmod__(self, other) -> tuple[_RealLike, _RealLike]: ...
     def __rdivmod__(self, other) -> tuple[_RealLike, _RealLike]: ...
     @abstractmethod
@@ -136,9 +156,13 @@ class Real(Complex, _RealLike):
     def __le__(self, other) -> bool: ...
     def __complex__(self) -> complex: ...
     @property
-    def real(self) -> _RealLike: ...
+    def real(self) -> _RealLike:
+        """Real numbers are their real component."""
+        ...
     @property
-    def imag(self) -> Literal[0]: ...
+    def imag(self) -> Literal[0]:
+        """Real numbers have no imaginary component."""
+        ...
     def conjugate(self) -> _RealLike: ...
     # Not actually overridden at runtime,
     # but we override these in the stub to give them more precise return types:
@@ -150,6 +174,7 @@ class Real(Complex, _RealLike):
 # See comment at the top of the file
 # for why some of these return types are purposefully vague
 class Rational(Real):
+    __slots__ = ()
     @property
     @abstractmethod
     def numerator(self) -> _IntegralLike: ...
@@ -161,6 +186,7 @@ class Rational(Real):
 # See comment at the top of the file
 # for why some of these return types are purposefully vague
 class Integral(Rational, _IntegralLike):
+    __slots__ = ()
     @abstractmethod
     def __int__(self) -> int: ...
     def __index__(self) -> int: ...
@@ -190,9 +216,13 @@ class Integral(Rational, _IntegralLike):
     def __invert__(self) -> _IntegralLike: ...
     def __float__(self) -> float: ...
     @property
-    def numerator(self) -> _IntegralLike: ...
+    def numerator(self) -> _IntegralLike:
+        """Integers are their own numerators."""
+        ...
     @property
-    def denominator(self) -> Literal[1]: ...
+    def denominator(self) -> Literal[1]:
+        """Integers have a denominator of 1."""
+        ...
     # Not actually overridden at runtime,
     # but we override these in the stub to give them more precise return types:
     @abstractmethod
@@ -201,6 +231,7 @@ class Integral(Rational, _IntegralLike):
     def __neg__(self) -> _IntegralLike: ...
     @abstractmethod
     def __abs__(self) -> _IntegralLike: ...
+
     @abstractmethod
     @overload
     def __round__(self, ndigits: None = None) -> _IntegralLike: ...

@@ -1,11 +1,22 @@
 # Since this module defines "overload" it is not recognized by Ruff as typing.overload
 # TODO: The collections import is required, otherwise mypy crashes.
 # https://github.com/python/mypy/issues/16744
-import collections  # noqa: F401  # pyright: ignore[reportUnusedImport]
+import collections  # ruff: ignore[unused-import]  # pyright: ignore[reportUnusedImport]
 import sys
 import typing_extensions
 from _collections_abc import dict_items, dict_keys, dict_values
-from _typeshed import IdentityFunction, ReadableBuffer, SupportsGetItem, SupportsGetItemViewable, SupportsKeysAndGetItem, Viewable
+from _typeshed import (
+    IdentityFunction,
+    ReadableBuffer,
+    SupportsGetItem,
+    SupportsGetItemViewable,
+    SupportsKeysAndGetItem,
+    SupportsRAnd,
+    SupportsROr,
+    SupportsRSub,
+    SupportsRXor,
+    Viewable,
+)
 from abc import ABCMeta, abstractmethod
 from re import Match as Match, Pattern as Pattern
 from types import (
@@ -18,17 +29,15 @@ from types import (
     MethodWrapperType,
     ModuleType,
     TracebackType,
+    UnionType,
     WrapperDescriptorType,
 )
-from typing_extensions import Never as _Never, ParamSpec as _ParamSpec, deprecated
+from typing_extensions import Never as _Never, deprecated
 
 if sys.version_info >= (3, 14):
     from _typeshed import EvaluateFunc
 
     from annotationlib import Format
-
-if sys.version_info >= (3, 10):
-    from types import UnionType
 
 __all__ = [
     "AbstractSet",
@@ -41,11 +50,11 @@ __all__ = [
     "AsyncIterator",
     "Awaitable",
     "BinaryIO",
-    "ByteString",
     "Callable",
     "ChainMap",
     "ClassVar",
     "Collection",
+    "Concatenate",
     "Container",
     "ContextManager",
     "Coroutine",
@@ -77,6 +86,9 @@ __all__ = [
     "NoReturn",
     "Optional",
     "OrderedDict",
+    "ParamSpec",
+    "ParamSpecArgs",
+    "ParamSpecKwargs",
     "Pattern",
     "Protocol",
     "Reversible",
@@ -94,6 +106,8 @@ __all__ = [
     "TextIO",
     "Tuple",
     "Type",
+    "TypeAlias",
+    "TypeGuard",
     "TypeVar",
     "TypedDict",
     "Union",
@@ -104,17 +118,20 @@ __all__ = [
     "get_args",
     "get_origin",
     "get_type_hints",
+    "is_typeddict",
     "no_type_check",
-    "no_type_check_decorator",
     "overload",
     "runtime_checkable",
 ]
 
+if sys.version_info < (3, 15):
+    __all__ += ["ByteString", "no_type_check_decorator"]
+
 if sys.version_info >= (3, 14):
     __all__ += ["evaluate_forward_ref"]
 
-if sys.version_info >= (3, 10):
-    __all__ += ["Concatenate", "ParamSpec", "ParamSpecArgs", "ParamSpecKwargs", "TypeAlias", "TypeGuard", "is_typeddict"]
+if sys.version_info >= (3, 15):
+    __all__ += ["NoExtraItems", "TypeForm", "disjoint_base"]
 
 if sys.version_info >= (3, 11):
     __all__ += [
@@ -149,6 +166,7 @@ class _Final:
     __slots__ = ("__weakref__",)
 
 def final(f: _T) -> _T: no_effects()
+
 @final
 class TypeVar:
     @property
@@ -177,9 +195,7 @@ class TypeVar:
             covariant: bool = False,
             infer_variance: bool = False,
             default: Any = ...,  # AnnotationForm
-        ) -> Self:
-            no_effects()
-
+        ) -> Self: no_effects()
     elif sys.version_info >= (3, 12):
         def __new__(
             cls,
@@ -189,9 +205,7 @@ class TypeVar:
             covariant: bool = False,
             contravariant: bool = False,
             infer_variance: bool = False,
-        ) -> Self:
-            no_effects()
-
+        ) -> Self: no_effects()
     elif sys.version_info >= (3, 11):
         def __new__(
             cls,
@@ -200,9 +214,7 @@ class TypeVar:
             bound: Any | None = None,  # AnnotationForm
             covariant: bool = False,
             contravariant: bool = False,
-        ) -> Self:
-            no_effects()
-
+        ) -> Self: no_effects()
     else:
         def __init__(
             self,
@@ -211,12 +223,14 @@ class TypeVar:
             bound: Any | None = None,  # AnnotationForm
             covariant: bool = False,
             contravariant: bool = False,
-        ) -> None:
-            no_effects()
+        ) -> None: no_effects()
 
-    if sys.version_info >= (3, 10):
-        def __or__(self, right: Any, /) -> _SpecialForm: no_effects()  # AnnotationForm
-        def __ror__(self, left: Any, /) -> _SpecialForm: no_effects()  # AnnotationForm
+    def __or__(self, right: Any, /) -> _SpecialForm:
+        """Return self|value."""
+        no_effects()
+    def __ror__(self, left: Any, /) -> _SpecialForm:
+        """Return value|self."""
+        no_effects()
     if sys.version_info >= (3, 11):
         def __typing_subst__(self, arg: Any, /) -> Any: no_effects()
     if sys.version_info >= (3, 13):
@@ -230,21 +244,15 @@ class TypeVar:
         @property
         def evaluate_default(self) -> EvaluateFunc | None: no_effects()
 
-# Used for an undocumented mypy feature. Does not exist at runtime.
-# Obsolete, use _typeshed._type_checker_internals.promote instead.
-_promote = object()
-
 # N.B. Keep this definition in sync with typing_extensions._SpecialForm
 @final
 class _SpecialForm(_Final):
     __slots__ = ("_name", "__doc__", "_getitem")
     def __getitem__(self, parameters: Any) -> object: no_effects()
-    if sys.version_info >= (3, 10):
-        def __or__(self, other: Any) -> _SpecialForm: no_effects()
-        def __ror__(self, other: Any) -> _SpecialForm: no_effects()
+    def __or__(self, other: Any) -> _SpecialForm: no_effects()
+    def __ror__(self, other: Any) -> _SpecialForm: no_effects()
 
 Union: _SpecialForm
-Protocol: _SpecialForm
 Callable: _SpecialForm
 Type: _SpecialForm
 NoReturn: _SpecialForm
@@ -269,148 +277,170 @@ if sys.version_info >= (3, 11):
     class TypeVarTuple:
         @property
         def __name__(self) -> str: no_effects()
+        if sys.version_info >= (3, 15):
+            @property
+            def __bound__(self) -> Any | None: ...  # AnnotationForm
+            @property
+            def __covariant__(self) -> bool: ...
+            @property
+            def __contravariant__(self) -> bool: ...
+            @property
+            def __infer_variance__(self) -> bool: ...
         if sys.version_info >= (3, 13):
             @property
             def __default__(self) -> Any: no_effects()  # AnnotationForm
             def has_default(self) -> bool: no_effects()
-        if sys.version_info >= (3, 13):
+        if sys.version_info >= (3, 15):
+            def __new__(
+                cls,
+                name: str,
+                *,
+                bound: Any | None = None,  # AnnotationForm
+                covariant: bool = False,
+                contravariant: bool = False,
+                default: Any = ...,  # AnnotationForm
+                infer_variance: bool = False,
+            ) -> Self: no_effects()
+        elif sys.version_info >= (3, 13):
             def __new__(cls, name: str, *, default: Any = ...) -> Self: no_effects()  # AnnotationForm
         elif sys.version_info >= (3, 12):
             def __new__(cls, name: str) -> Self: no_effects()
         else:
             def __init__(self, name: str) -> None: no_effects()
 
-        def __iter__(self) -> Any: no_effects()
+        def __iter__(self) -> Any:
+            """Implement iter(self)."""
+            no_effects()
         def __typing_subst__(self, arg: Never, /) -> Never: no_effects()
         def __typing_prepare_subst__(self, alias: Any, args: Any, /) -> tuple[Any, ...]: no_effects()
         if sys.version_info >= (3, 14):
             @property
             def evaluate_default(self) -> EvaluateFunc | None: no_effects()
 
-if sys.version_info >= (3, 10):
-    @final
-    class ParamSpecArgs:
+@final
+class ParamSpecArgs:
+    @property
+    def __origin__(self) -> ParamSpec: no_effects()
+    if sys.version_info >= (3, 12):
+        def __new__(cls, origin: ParamSpec) -> Self: no_effects()
+    else:
+        def __init__(self, origin: ParamSpec) -> None: no_effects()
+
+    def __eq__(self, other: object, /) -> bool:
+        """Return self==value."""
+        no_effects()
+    __hash__: ClassVar[None]  # type: ignore[assignment]
+
+@final
+class ParamSpecKwargs:
+    @property
+    def __origin__(self) -> ParamSpec: no_effects()
+    if sys.version_info >= (3, 12):
+        def __new__(cls, origin: ParamSpec) -> Self: no_effects()
+    else:
+        def __init__(self, origin: ParamSpec) -> None: no_effects()
+
+    def __eq__(self, other: object, /) -> bool:
+        """Return self==value."""
+        no_effects()
+    __hash__: ClassVar[None]  # type: ignore[assignment]
+
+@final
+class ParamSpec:
+    @property
+    def __name__(self) -> str: no_effects()
+    @property
+    def __bound__(self) -> Any | None: no_effects()  # AnnotationForm
+    @property
+    def __covariant__(self) -> bool: no_effects()
+    @property
+    def __contravariant__(self) -> bool: no_effects()
+    if sys.version_info >= (3, 12):
         @property
-        def __origin__(self) -> ParamSpec: no_effects()
-        if sys.version_info >= (3, 12):
-            def __new__(cls, origin: ParamSpec) -> Self: no_effects()
-        else:
-            def __init__(self, origin: ParamSpec) -> None: no_effects()
-
-        def __eq__(self, other: object, /) -> bool: no_effects()
-        __hash__: ClassVar[None]  # type: ignore[assignment]
-
-    @final
-    class ParamSpecKwargs:
+        def __infer_variance__(self) -> bool: no_effects()
+    if sys.version_info >= (3, 13):
         @property
-        def __origin__(self) -> ParamSpec: no_effects()
-        if sys.version_info >= (3, 12):
-            def __new__(cls, origin: ParamSpec) -> Self: no_effects()
-        else:
-            def __init__(self, origin: ParamSpec) -> None: no_effects()
+        def __default__(self) -> Any: no_effects()  # AnnotationForm
+    if sys.version_info >= (3, 13):
+        def __new__(
+            cls,
+            name: str,
+            *,
+            bound: Any | None = None,  # AnnotationForm
+            contravariant: bool = False,
+            covariant: bool = False,
+            infer_variance: bool = False,
+            default: Any = ...,  # AnnotationForm
+        ) -> Self: no_effects()
+    elif sys.version_info >= (3, 12):
+        def __new__(
+            cls,
+            name: str,
+            *,
+            bound: Any | None = None,  # AnnotationForm
+            contravariant: bool = False,
+            covariant: bool = False,
+            infer_variance: bool = False,
+        ) -> Self: no_effects()
+    elif sys.version_info >= (3, 11):
+        def __new__(
+            cls, name: str, *, bound: Any | None = None, contravariant: bool = False, covariant: bool = False  # AnnotationForm
+        ) -> Self: no_effects()
+    else:
+        def __init__(
+            self, name: str, *, bound: Any | None = None, contravariant: bool = False, covariant: bool = False  # AnnotationForm
+        ) -> None: no_effects()
 
-        def __eq__(self, other: object, /) -> bool: no_effects()
-        __hash__: ClassVar[None]  # type: ignore[assignment]
+    @property
+    def args(self) -> ParamSpecArgs:
+        """Represents positional arguments."""
+        no_effects()
+    @property
+    def kwargs(self) -> ParamSpecKwargs:
+        """Represents keyword arguments."""
+        no_effects()
+    if sys.version_info >= (3, 11):
+        def __typing_subst__(self, arg: Any, /) -> Any: no_effects()
+        def __typing_prepare_subst__(self, alias: Any, args: Any, /) -> tuple[Any, ...]: no_effects()
 
-    @final
-    class ParamSpec:
+    def __or__(self, right: Any, /) -> _SpecialForm:
+        """Return self|value."""
+        no_effects()
+    def __ror__(self, left: Any, /) -> _SpecialForm:
+        """Return value|self."""
+        no_effects()
+    if sys.version_info >= (3, 13):
+        def has_default(self) -> bool: no_effects()
+    if sys.version_info >= (3, 14):
         @property
-        def __name__(self) -> str: no_effects()
-        @property
-        def __bound__(self) -> Any | None: no_effects()  # AnnotationForm
-        @property
-        def __covariant__(self) -> bool: no_effects()
-        @property
-        def __contravariant__(self) -> bool: no_effects()
-        if sys.version_info >= (3, 12):
-            @property
-            def __infer_variance__(self) -> bool: no_effects()
-        if sys.version_info >= (3, 13):
-            @property
-            def __default__(self) -> Any: no_effects()  # AnnotationForm
-        if sys.version_info >= (3, 13):
-            def __new__(
-                cls,
-                name: str,
-                *,
-                bound: Any | None = None,  # AnnotationForm
-                contravariant: bool = False,
-                covariant: bool = False,
-                infer_variance: bool = False,
-                default: Any = ...,  # AnnotationForm
-            ) -> Self: no_effects() 
-        elif sys.version_info >= (3, 12):
-            def __new__(
-                cls,
-                name: str,
-                *,
-                bound: Any | None = None,  # AnnotationForm
-                contravariant: bool = False,
-                covariant: bool = False,
-                infer_variance: bool = False,
-            ) -> Self: no_effects()
-        elif sys.version_info >= (3, 11):
-            def __new__(
-                cls,
-                name: str,
-                *,
-                bound: Any | None = None,  # AnnotationForm
-                contravariant: bool = False,
-                covariant: bool = False,
-            ) -> Self: no_effects()
-        else:
-            def __init__(
-                self,
-                name: str,
-                *,
-                bound: Any | None = None,  # AnnotationForm
-                contravariant: bool = False,
-                covariant: bool = False,
-            ) -> None: no_effects()
+        def evaluate_default(self) -> EvaluateFunc | None: no_effects()
 
-        @property
-        def args(self) -> ParamSpecArgs: no_effects()
-        @property
-        def kwargs(self) -> ParamSpecKwargs: no_effects()
-        if sys.version_info >= (3, 11):
-            def __typing_subst__(self, arg: Any, /) -> Any: no_effects()
-            def __typing_prepare_subst__(self, alias: Any, args: Any, /) -> tuple[Any, ...]: no_effects()
+Concatenate: _SpecialForm
+TypeAlias: _SpecialForm
+TypeGuard: _SpecialForm
 
-        def __or__(self, right: Any, /) -> _SpecialForm: no_effects()
-        def __ror__(self, left: Any, /) -> _SpecialForm: no_effects()
-        if sys.version_info >= (3, 13):
-            def has_default(self) -> bool: no_effects()
-        if sys.version_info >= (3, 14):
-            @property
-            def evaluate_default(self) -> EvaluateFunc | None: no_effects()
+class NewType:
+    def __init__(self, name: str, tp: Any) -> None: no_effects()  # AnnotationForm
+    if sys.version_info >= (3, 11):
+        @staticmethod
+        def __call__(x: _T, /) -> _T: no_effects()
+    else:
+        def __call__(self, x: _T) -> _T: no_effects()
 
-    Concatenate: _SpecialForm
-    TypeAlias: _SpecialForm
-    TypeGuard: _SpecialForm
-
-    class NewType:
-        def __init__(self, name: str, tp: Any) -> None: no_effects()  # AnnotationForm
-        if sys.version_info >= (3, 11):
-            @staticmethod
-            def __call__(x: _T, /) -> _T: no_effects()
-        else:
-            def __call__(self, x: _T) -> _T: no_effects()
-
-        def __or__(self, other: Any) -> _SpecialForm: no_effects()
-        def __ror__(self, other: Any) -> _SpecialForm: no_effects()
-        __supertype__: type | NewType
-
-else:
-    def NewType(name: str, tp: Any) -> Any: no_effects()
+    def __or__(self, other: Any) -> _SpecialForm: no_effects()
+    def __ror__(self, other: Any) -> _SpecialForm: no_effects()
+    __supertype__: type | NewType
+    __name__: str
 
 _F = TypeVar("_F", bound=Callable[..., Any])
-_P = _ParamSpec("_P")
+_P = ParamSpec("_P")
 _T = TypeVar("_T")
 
 _FT = TypeVar("_FT", bound=Callable[..., Any] | type)
 
 # These type variables are used by the container types.
 _S = TypeVar("_S")
+_R = TypeVar("_R")
 _KT = TypeVar("_KT")  # Key type.
 _VT = TypeVar("_VT")  # Value type.
 _T_co = TypeVar("_T_co", covariant=True)  # Any type covariant containers.
@@ -418,11 +448,15 @@ _KT_co = TypeVar("_KT_co", covariant=True)  # Key type covariant containers.
 _VT_co = TypeVar("_VT_co", covariant=True)  # Value type covariant containers.
 _TC = TypeVar("_TC", bound=type[object])
 
-def overload(func: _F) -> _F:
-    no_effects()
-
+def overload(func: _F) -> _F: no_effects()
 def no_type_check(arg: _F) -> _F: no_effects()
-def no_type_check_decorator(decorator: Callable[_P, _T]) -> Callable[_P, _T]: no_effects()
+
+if sys.version_info < (3, 15):
+    @deprecated("Deprecated; removed in Python 3.15.")
+    def no_type_check_decorator(decorator: Callable[_P, _T]) -> Callable[_P, _T]: no_effects()
+
+if sys.version_info >= (3, 15):
+    def disjoint_base(cls: _TC) -> _TC: ...
 
 # This itself is only available during type checking
 def type_check_only(func_or_cls: _FT) -> _FT: no_effects()
@@ -446,6 +480,13 @@ ChainMap = _Alias()
 OrderedDict = _Alias()
 
 Annotated: _SpecialForm
+if sys.version_info >= (3, 15):
+    @type_check_only
+    class _NoExtraItemsType: ...
+
+    NoExtraItems: _NoExtraItemsType
+
+    TypeForm: _SpecialForm
 
 # Predefined type variables.
 AnyStr = TypeVar("AnyStr", str, bytes)  # noqa: Y001
@@ -455,14 +496,15 @@ class _Generic:
     if sys.version_info < (3, 12):
         __slots__ = ()
 
-    if sys.version_info >= (3, 10):
-        @classmethod
-        def __class_getitem__(cls, args: TypeVar | ParamSpec | tuple[TypeVar | ParamSpec, ...]) -> _Final: no_effects()
-    else:
-        @classmethod
-        def __class_getitem__(cls, args: TypeVar | tuple[TypeVar, ...]) -> _Final: no_effects()
+    @classmethod
+    def __class_getitem__(cls, args: TypeVar | ParamSpec | tuple[TypeVar | ParamSpec, ...]) -> _Final: no_effects()
 
 Generic: type[_Generic]
+
+@type_check_only
+class _Protocol: ...
+
+Protocol: type[_Protocol]
 
 class _ProtocolMeta(ABCMeta):
     if sys.version_info >= (3, 12):
@@ -471,6 +513,7 @@ class _ProtocolMeta(ABCMeta):
 # Abstract base classes.
 
 def runtime_checkable(cls: _TC) -> _TC: no_effects()
+
 @runtime_checkable
 class SupportsInt(Protocol, metaclass=ABCMeta):
     __slots__ = ()
@@ -510,6 +553,7 @@ class SupportsAbs(Protocol[_T_co]):
 @runtime_checkable
 class SupportsRound(Protocol[_T_co]):
     __slots__ = ()
+
     @overload
     @abstractmethod
     def __round__(self) -> int: no_effects()
@@ -519,30 +563,37 @@ class SupportsRound(Protocol[_T_co]):
 
 @runtime_checkable
 class Sized(Protocol, metaclass=ABCMeta):
+    """A generic version of collections.abc.Sized."""
     @abstractmethod
     def __len__(self) -> int: no_effects()
 
 @runtime_checkable
 class Hashable(Protocol, metaclass=ABCMeta):
+    """A generic version of collections.abc.Hashable."""
     # TODO: This is special, in that a subclass of a hashable class may not be hashable
     #   (for example, list vs. object). It's not obvious how to represent this. This class
     #   is currently mostly useless for static checking.
     @abstractmethod
-    def __hash__(self) -> int: no_effects()
+    def __hash__(self) -> int:
+        """Return hash(self)."""
+        no_effects()
 
 @runtime_checkable
 class Iterable(Protocol[_T_co]):
+    """A generic version of collections.abc.Iterable."""
     @abstractmethod
     def __iter__(self) -> Iterator[_T_co]: no_effects()
 
 @runtime_checkable
 class Iterator(Iterable[_T_co], Protocol[_T_co]):
+    """A generic version of collections.abc.Iterator."""
     @abstractmethod
     def __next__(self) -> _T_co: no_effects()
     def __iter__(self) -> Iterator[_T_co]: no_effects()
 
 @runtime_checkable
 class Reversible(Iterable[_T_co], Protocol[_T_co]):
+    """A generic version of collections.abc.Reversible."""
     @abstractmethod
     def __reversed__(self) -> Iterator[_T_co]: no_effects()
 
@@ -552,9 +603,11 @@ _ReturnT_co = TypeVar("_ReturnT_co", covariant=True, default=None)
 
 @runtime_checkable
 class Generator(Iterator[_YieldT_co], Protocol[_YieldT_co, _SendT_contra, _ReturnT_co]):
+    """A generic version of collections.abc.Generator."""
     def __next__(self) -> _YieldT_co: ...
     @abstractmethod
     def send(self, value: _SendT_contra, /) -> _YieldT_co: ...
+
     @overload
     @abstractmethod
     def throw(
@@ -563,6 +616,7 @@ class Generator(Iterator[_YieldT_co], Protocol[_YieldT_co, _SendT_contra, _Retur
     @overload
     @abstractmethod
     def throw(self, typ: BaseException, val: None = None, tb: TracebackType | None = None, /) -> _YieldT_co: ...
+
     if sys.version_info >= (3, 13):
         def close(self) -> _ReturnT_co | None: ...
     else:
@@ -577,13 +631,18 @@ else:
     from contextlib import AbstractAsyncContextManager, AbstractContextManager
 
     @runtime_checkable
-    class ContextManager(AbstractContextManager[_T_co, bool | None], Protocol[_T_co]): ...
+    class ContextManager(AbstractContextManager[_T_co, bool | None], Protocol[_T_co]):
+        """A generic version of contextlib.AbstractContextManager."""
+        ...
 
     @runtime_checkable
-    class AsyncContextManager(AbstractAsyncContextManager[_T_co, bool | None], Protocol[_T_co]): ...
+    class AsyncContextManager(AbstractAsyncContextManager[_T_co, bool | None], Protocol[_T_co]):
+        """A generic version of contextlib.AbstractAsyncContextManager."""
+        ...
 
 @runtime_checkable
 class Awaitable(Protocol[_T_co]):
+    """A generic version of collections.abc.Awaitable."""
     @abstractmethod
     def __await__(self) -> Generator[Any, Any, _T_co]: ...
 
@@ -591,12 +650,12 @@ class Awaitable(Protocol[_T_co]):
 _SendT_nd_contra = TypeVar("_SendT_nd_contra", contravariant=True)
 _ReturnT_nd_co = TypeVar("_ReturnT_nd_co", covariant=True)
 
-class Coroutine(Awaitable[_ReturnT_nd_co], Generic[_YieldT_co, _SendT_nd_contra, _ReturnT_nd_co]):
-    __name__: str
-    __qualname__: str
-
+@runtime_checkable
+class Coroutine(Awaitable[_ReturnT_nd_co], Protocol[_YieldT_co, _SendT_nd_contra, _ReturnT_nd_co]):
+    """A generic version of collections.abc.Coroutine."""
     @abstractmethod
     def send(self, value: _SendT_nd_contra, /) -> _YieldT_co: ...
+
     @overload
     @abstractmethod
     def throw(
@@ -605,6 +664,7 @@ class Coroutine(Awaitable[_ReturnT_nd_co], Generic[_YieldT_co, _SendT_nd_contra,
     @overload
     @abstractmethod
     def throw(self, typ: BaseException, val: None = None, tb: TracebackType | None = None, /) -> _YieldT_co: ...
+
     @abstractmethod
     def close(self) -> None: ...
 
@@ -621,20 +681,24 @@ class AwaitableGenerator(
 
 @runtime_checkable
 class AsyncIterable(Protocol[_T_co]):
+    """A generic version of collections.abc.AsyncIterable."""
     @abstractmethod
     def __aiter__(self) -> AsyncIterator[_T_co]: ...
 
 @runtime_checkable
 class AsyncIterator(AsyncIterable[_T_co], Protocol[_T_co]):
+    """A generic version of collections.abc.AsyncIterator."""
     @abstractmethod
     def __anext__(self) -> Awaitable[_T_co]: ...
     def __aiter__(self) -> AsyncIterator[_T_co]: ...
 
 @runtime_checkable
 class AsyncGenerator(AsyncIterator[_YieldT_co], Protocol[_YieldT_co, _SendT_contra]):
+    """A generic version of collections.abc.AsyncGenerator."""
     def __anext__(self) -> Coroutine[Any, Any, _YieldT_co]: ...
     @abstractmethod
     def asend(self, value: _SendT_contra, /) -> Coroutine[Any, Any, _YieldT_co]: ...
+
     @overload
     @abstractmethod
     def athrow(
@@ -645,163 +709,242 @@ class AsyncGenerator(AsyncIterator[_YieldT_co], Protocol[_YieldT_co, _SendT_cont
     def athrow(
         self, typ: BaseException, val: None = None, tb: TracebackType | None = None, /
     ) -> Coroutine[Any, Any, _YieldT_co]: ...
+
     def aclose(self) -> Coroutine[Any, Any, None]: ...
 
-@runtime_checkable
-class Container(Protocol[_T_co]):
-    # This is generic more on vibes than anything else
-    @abstractmethod
-    def __contains__(self, x: object, /) -> bool: no_effects()
+_ContainerT_contra = TypeVar("_ContainerT_contra", contravariant=True, default=Any)
 
 @runtime_checkable
-class Collection(Iterable[_T_co], Container[_T_co], Protocol[_T_co]):
+class Container(Protocol[_ContainerT_contra]):
+    """A generic version of collections.abc.Container."""
+    # This is generic more on vibes than anything else
+    @abstractmethod
+    def __contains__(self, x: _ContainerT_contra, /) -> bool: no_effects()
+
+@runtime_checkable
+class Collection(Iterable[_T_co], Container[Any], Protocol[_T_co]):
+    """A generic version of collections.abc.Collection."""
+    # Note: need to use Container[Any] instead of Container[_T_co] to ensure covariance.
     # Implement Sized (but don't have it as a base class).
     @abstractmethod
     def __len__(self) -> int: no_effects()
 
 class Sequence(Reversible[_T_co], Collection[_T_co]):
+    """A generic version of collections.abc.Sequence."""
     @overload
     @abstractmethod
-    def __getitem__(self, index: int) -> _T_co: no_effects()
+    def __getitem__(self, index: int, /) -> _T_co: no_effects()
     @overload
     @abstractmethod
-    def __getitem__(self, index: slice) -> Sequence[_T_co]: ...
+    def __getitem__(self, index: slice[int | None], /) -> Sequence[_T_co]: ...
+
     # Mixin methods
-    def index(self, value: Any, start: int = 0, stop: int = ...) -> int: no_effects()
-    def count(self, value: Any) -> int: no_effects()
-    def __contains__(self, value: object) -> bool: no_effects()
+    def index(self, value: Any, start: int = 0, stop: int = ..., /) -> int: no_effects()
+    def count(self, value: Any, /) -> int: no_effects()
+    def __contains__(self, value: object, /) -> bool: no_effects()
     def __iter__(self) -> Iterator[_T_co]: no_effects()
     def __reversed__(self) -> Iterator[_T_co]: no_effects()
 
 class MutableSequence(Sequence[_T]):
+    """A generic version of collections.abc.MutableSequence."""
     @abstractmethod
-    def insert(self, index: int, value: _T) -> None: mutation()
+    def insert(self, index: int, value: _T, /) -> None: mutation()
+
     @overload
     @abstractmethod
-    def __getitem__(self, index: int) -> _T: no_effects()
+    def __getitem__(self, index: int, /) -> _T: no_effects()
     @overload
     @abstractmethod
-    def __getitem__(self, index: slice) -> MutableSequence[_T]: ...
+    def __getitem__(self, index: slice[int | None], /) -> MutableSequence[_T]: ...
+
     @overload
     @abstractmethod
-    def __setitem__(self, index: int, value: _T) -> None: mutation()
+    def __setitem__(self, index: int, value: _T, /) -> None: mutation()
     @overload
     @abstractmethod
-    def __setitem__(self, index: slice, value: Iterable[_T]) -> None: ...
+    def __setitem__(self, index: slice[int | None], value: Iterable[_T], /) -> None: ...
+
     @overload
     @abstractmethod
-    def __delitem__(self, index: int) -> None: mutation()
+    def __delitem__(self, index: int, /) -> None: mutation()
     @overload
     @abstractmethod
-    def __delitem__(self, index: slice) -> None: ...
+    def __delitem__(self, index: slice[int | None], /) -> None: ...
+
     # Mixin methods
-    def append(self, value: _T) -> None: mutation()
+    def append(self, value: _T, /) -> None: mutation()
     def clear(self) -> None: mutation()
-    def extend(self, values: Iterable[_T]) -> None: mutation()
+    def extend(self, values: Iterable[_T], /) -> None: mutation()
     def reverse(self) -> None: mutation()
-    def pop(self, index: int = -1) -> _T: mutation()
-    def remove(self, value: _T) -> None: mutation()
-    def __iadd__(self, values: Iterable[_T]) -> typing_extensions.Self: mutation()
+    def pop(self, index: int = -1, /) -> _T: mutation()
+    def remove(self, value: _T, /) -> None: mutation()
+    def __iadd__(self, values: Iterable[_T], /) -> typing_extensions.Self: mutation()
 
 class AbstractSet(Collection[_T_co]):
+    """A generic version of collections.abc.Set."""
     @abstractmethod
-    def __contains__(self, x: object) -> bool: no_effects()
+    def __contains__(self, x: object, /) -> bool: no_effects()
     def _hash(self) -> int: no_effects()
     # Mixin methods
-    def __le__(self, other: AbstractSet[Any]) -> bool: no_effects()
-    def __lt__(self, other: AbstractSet[Any]) -> bool: no_effects()
-    def __gt__(self, other: AbstractSet[Any]) -> bool: no_effects()
-    def __ge__(self, other: AbstractSet[Any]) -> bool: no_effects()
-    def __and__(self, other: AbstractSet[Any]) -> AbstractSet[_T_co]: no_effects()
-    def __or__(self, other: AbstractSet[_T]) -> AbstractSet[_T_co | _T]: no_effects()
-    def __sub__(self, other: AbstractSet[Any]) -> AbstractSet[_T_co]: no_effects()
-    def __xor__(self, other: AbstractSet[_T]) -> AbstractSet[_T_co | _T]: no_effects()
-    def __eq__(self, other: object) -> bool: no_effects()
-    def isdisjoint(self, other: Iterable[Any]) -> bool: no_effects()
+    @classmethod
+    def _from_iterable(cls, it: Iterable[_S], /) -> AbstractSet[_S]: ...
+    def __le__(self, other: AbstractSet[Any], /) -> bool:
+        """Return self<=value."""
+        no_effects()
+    def __lt__(self, other: AbstractSet[Any], /) -> bool:
+        """Return self<value."""
+        no_effects()
+    def __gt__(self, other: AbstractSet[Any], /) -> bool:
+        """Return self>value."""
+        no_effects()
+    def __ge__(self, other: AbstractSet[Any], /) -> bool:
+        """Return self>=value."""
+        no_effects()
+    # These annotations describe what all implementations support, including
+    # set and frozenset, which don't use the mixin methods. While the mixin
+    # methods accept any iterable, set and frozenset only accept set and
+    # frozenset. The forward methods still accept any AbstractSet, because
+    # if one operand doesn't support the other, Python falls back to the
+    # other operand's reflected method, which always returns an AbstractSet.
+    def __and__(self, other: AbstractSet[Any], /) -> AbstractSet[_T_co]: no_effects()
+    def __or__(self, other: AbstractSet[_T], /) -> AbstractSet[_T_co | _T]: no_effects()
+    def __sub__(self, other: AbstractSet[Any], /) -> AbstractSet[_T_co]: no_effects()
+    def __xor__(self, other: AbstractSet[_T], /) -> AbstractSet[_T_co | _T]: no_effects()
+    def __rand__(self, other: AbstractSet[_T], /) -> AbstractSet[_T]: ...
+    def __ror__(self, other: AbstractSet[_T], /) -> AbstractSet[_T_co | _T]: ...
+    def __rsub__(self, other: AbstractSet[_T], /) -> AbstractSet[_T]: ...
+    def __rxor__(self, other: AbstractSet[_T], /) -> AbstractSet[_T_co | _T]: ...
+    def __eq__(self, other: object, /) -> bool:
+        """Return self==value."""
+        no_effects()
+    def isdisjoint(self, other: Iterable[Any], /) -> bool: no_effects()
 
 class MutableSet(AbstractSet[_T]):
+    """A generic version of collections.abc.MutableSet."""
     @abstractmethod
-    def add(self, value: _T) -> None: mutation()
+    def add(self, value: _T, /) -> None: mutation()
     @abstractmethod
-    def discard(self, value: _T) -> None: mutation()
+    def discard(self, value: _T, /) -> None: mutation()
     # Mixin methods
     def clear(self) -> None: mutation()
     def pop(self) -> _T: mutation()
-    def remove(self, value: _T) -> None: mutation()
-    def __ior__(self, it: AbstractSet[_T]) -> typing_extensions.Self: mutation()  # type: ignore[override,misc]
-    def __iand__(self, it: AbstractSet[Any]) -> typing_extensions.Self: mutation()
-    def __ixor__(self, it: AbstractSet[_T]) -> typing_extensions.Self: mutation()  # type: ignore[override,misc]
-    def __isub__(self, it: AbstractSet[Any]) -> typing_extensions.Self: mutation()
+    def remove(self, value: _T, /) -> None: mutation()
+
+    # These annotations describe what all implementations support, including
+    # set, which doesn't use the mixin methods. While the mixin methods accept
+    # any iterable and always modify the set in place, set only does so for
+    # set and frozenset arguments. For other arguments, Python falls back to
+    # the argument's reflected method and rebinds the target to its result,
+    # which might not even be a mutable set.
+    @overload  # type: ignore[override,misc]
+    def __ior__(self, it: set[_T] | frozenset[_T], /) -> typing_extensions.Self: mutation()
+    @overload
+    def __ior__(self, it: SupportsROr[MutableSet[_T], _R], /) -> typing_extensions.Self | _R: ...
+
+    @overload  # type: ignore[misc]
+    def __iand__(self, it: set[Any] | frozenset[Any], /) -> typing_extensions.Self: mutation()
+    @overload
+    def __iand__(self, it: SupportsRAnd[MutableSet[_T], _R], /) -> typing_extensions.Self | _R: ...
+
+    @overload  # type: ignore[override,misc]
+    def __ixor__(self, it: set[_T] | frozenset[_T], /) -> typing_extensions.Self: mutation()
+    @overload
+    def __ixor__(self, it: SupportsRXor[MutableSet[_T], _R], /) -> typing_extensions.Self | _R: ...
+
+    @overload  # type: ignore[misc]
+    def __isub__(self, it: set[Any] | frozenset[Any], /) -> typing_extensions.Self: mutation()
+    @overload
+    def __isub__(self, it: SupportsRSub[MutableSet[_T], _R], /) -> typing_extensions.Self | _R: ...
 
 class MappingView(Sized):
+    """A generic version of collections.abc.MappingView."""
     __slots__ = ("_mapping",)
     def __init__(self, mapping: Sized) -> None: no_effects()  # undocumented
     def __len__(self) -> int: no_effects()
 
 class ItemsView(MappingView, AbstractSet[tuple[_KT_co, _VT_co]], Generic[_KT_co, _VT_co]):
+    """A generic version of collections.abc.ItemsView."""
     def __init__(self, mapping: SupportsGetItemViewable[_KT_co, _VT_co]) -> None: no_effects()  # undocumented
-    def __and__(self, other: Iterable[Any]) -> set[tuple[_KT_co, _VT_co]]: no_effects()
-    def __rand__(self, other: Iterable[_T]) -> set[_T]: no_effects()
-    def __contains__(self, item: tuple[object, object]) -> bool: no_effects()  # type: ignore[override]
+    @classmethod
+    def _from_iterable(cls, it: Iterable[_S], /) -> set[_S]: ...
+    def __and__(self, other: Iterable[Any], /) -> set[tuple[_KT_co, _VT_co]]: no_effects()
+    def __rand__(self, other: Iterable[_T], /) -> set[_T]: no_effects()
+    def __contains__(self, item: tuple[object, object], /) -> bool: no_effects()  # type: ignore[override]
     def __iter__(self) -> Iterator[tuple[_KT_co, _VT_co]]: no_effects()
-    def __or__(self, other: Iterable[_T]) -> set[tuple[_KT_co, _VT_co] | _T]: no_effects()
-    def __ror__(self, other: Iterable[_T]) -> set[tuple[_KT_co, _VT_co] | _T]: no_effects()
-    def __sub__(self, other: Iterable[Any]) -> set[tuple[_KT_co, _VT_co]]: no_effects()
-    def __rsub__(self, other: Iterable[_T]) -> set[_T]: no_effects()
-    def __xor__(self, other: Iterable[_T]) -> set[tuple[_KT_co, _VT_co] | _T]: no_effects()
-    def __rxor__(self, other: Iterable[_T]) -> set[tuple[_KT_co, _VT_co] | _T]: no_effects()
+    def __or__(self, other: Iterable[_T], /) -> set[tuple[_KT_co, _VT_co] | _T]: no_effects()
+    def __ror__(self, other: Iterable[_T], /) -> set[tuple[_KT_co, _VT_co] | _T]: no_effects()
+    def __sub__(self, other: Iterable[Any], /) -> set[tuple[_KT_co, _VT_co]]: no_effects()
+    def __rsub__(self, other: Iterable[_T], /) -> set[_T]: no_effects()
+    def __xor__(self, other: Iterable[_T], /) -> set[tuple[_KT_co, _VT_co] | _T]: no_effects()
+    def __rxor__(self, other: Iterable[_T], /) -> set[tuple[_KT_co, _VT_co] | _T]: no_effects()
 
 class KeysView(MappingView, AbstractSet[_KT_co]):
+    """A generic version of collections.abc.KeysView."""
     def __init__(self, mapping: Viewable[_KT_co]) -> None: no_effects()  # undocumented
-    def __and__(self, other: Iterable[Any]) -> set[_KT_co]: no_effects()
-    def __rand__(self, other: Iterable[_T]) -> set[_T]: no_effects()
-    def __contains__(self, key: object) -> bool: no_effects()
+    @classmethod
+    def _from_iterable(cls, it: Iterable[_S], /) -> set[_S]: ...
+    def __and__(self, other: Iterable[Any], /) -> set[_KT_co]: no_effects()
+    def __rand__(self, other: Iterable[_T], /) -> set[_T]: no_effects()
+    def __contains__(self, key: object, /) -> bool: no_effects()
     def __iter__(self) -> Iterator[_KT_co]: no_effects()
-    def __or__(self, other: Iterable[_T]) -> set[_KT_co | _T]: no_effects()
-    def __ror__(self, other: Iterable[_T]) -> set[_KT_co | _T]: no_effects()
-    def __sub__(self, other: Iterable[Any]) -> set[_KT_co]: no_effects()
-    def __rsub__(self, other: Iterable[_T]) -> set[_T]: no_effects()
-    def __xor__(self, other: Iterable[_T]) -> set[_KT_co | _T]: no_effects()
-    def __rxor__(self, other: Iterable[_T]) -> set[_KT_co | _T]: no_effects()
+    def __or__(self, other: Iterable[_T], /) -> set[_KT_co | _T]: no_effects()
+    def __ror__(self, other: Iterable[_T], /) -> set[_KT_co | _T]: no_effects()
+    def __sub__(self, other: Iterable[Any], /) -> set[_KT_co]: no_effects()
+    def __rsub__(self, other: Iterable[_T], /) -> set[_T]: no_effects()
+    def __xor__(self, other: Iterable[_T], /) -> set[_KT_co | _T]: no_effects()
+    def __rxor__(self, other: Iterable[_T], /) -> set[_KT_co | _T]: no_effects()
 
 class ValuesView(MappingView, Collection[_VT_co]):
+    """A generic version of collections.abc.ValuesView."""
     def __init__(self, mapping: SupportsGetItemViewable[Any, _VT_co]) -> None: no_effects()  # undocumented
-    def __contains__(self, value: object) -> bool: no_effects()
+    def __contains__(self, value: object, /) -> bool: no_effects()
     def __iter__(self) -> Iterator[_VT_co]: no_effects()
 
+# note for Mapping.get and MutableMapping.pop and MutableMapping.setdefault
+# In _collections_abc.py the parameters are positional-or-keyword,
+# but dict and types.MappingProxyType (the vast majority of Mapping types)
+# don't allow keyword arguments.
+
 class Mapping(Collection[_KT], Generic[_KT, _VT_co]):
+    """A generic version of collections.abc.Mapping."""
     # TODO: We wish the key type could also be covariant, but that doesn't work,
     # see discussion in https://github.com/python/typing/pull/273.
     @abstractmethod
     def __getitem__(self, key: _KT, /) -> _VT_co: no_effects()
+
     # Mixin methods
     @overload
-    def get(self, key: _KT, /) -> _VT_co | None:
-        no_effects()
-        no_effects()  # type: ignore[misc] # pyright: ignore[reportGeneralTypeIssues] # Covariant type as parameter
+    def get(self, key: _KT, /) -> _VT_co | None: no_effects()
     @overload
-    def get(self, key: _KT, /, default: _VT_co) -> _VT_co: ...  # type: ignore[misc] # pyright: ignore[reportGeneralTypeIssues] # Covariant type as parameter
+    def get(self, key: _KT, default: _VT_co, /) -> _VT_co: ...  # type: ignore[misc] # pyright: ignore[reportGeneralTypeIssues] # Covariant type as parameter  # pyrefly: ignore [invalid-variance]
     @overload
-    def get(self, key: _KT, /, default: _T) -> _VT_co | _T: ...
+    def get(self, key: _KT, default: _T, /) -> _VT_co | _T: ...
+
     def items(self) -> ItemsView[_KT, _VT_co]: no_effects()
     def keys(self) -> KeysView[_KT]: no_effects()
     def values(self) -> ValuesView[_VT_co]: no_effects()
     def __contains__(self, key: object, /) -> bool: no_effects()
-    def __eq__(self, other: object, /) -> bool: no_effects()
+    def __eq__(self, other: object, /) -> bool:
+        """Return self==value."""
+        no_effects()
 
 class MutableMapping(Mapping[_KT, _VT]):
+    """A generic version of collections.abc.MutableMapping."""
     @abstractmethod
     def __setitem__(self, key: _KT, value: _VT, /) -> None: mutation()
     @abstractmethod
     def __delitem__(self, key: _KT, /) -> None: mutation()
     def clear(self) -> None: mutation()
+
     @overload
     def pop(self, key: _KT, /) -> _VT: mutation()
     @overload
-    def pop(self, key: _KT, /, default: _VT) -> _VT: ...
+    def pop(self, key: _KT, default: _VT, /) -> _VT: ...
     @overload
-    def pop(self, key: _KT, /, default: _T) -> _VT | _T: ...
+    def pop(self, key: _KT, default: _T, /) -> _VT | _T: ...
+
     def popitem(self) -> tuple[_KT, _VT]: mutation()
+
     # This overload should be allowed only if the value type is compatible with None.
     #
     # Keep the following methods in line with MutableMapping.setdefault, modulo positional-only differences:
@@ -812,6 +955,7 @@ class MutableMapping(Mapping[_KT, _VT]):
     def setdefault(self: MutableMapping[_KT, _T | None], key: _KT, default: None = None, /) -> _T | None: mutation()
     @overload
     def setdefault(self, key: _KT, default: _VT, /) -> _VT: ...
+
     # 'update' used to take a Union, but using overloading is better.
     # The second overloaded type here is a bit too general, because
     # Mapping[tuple[_KT, _VT], W] is a subclass of Iterable[tuple[_KT, _VT]],
@@ -841,7 +985,7 @@ class MutableMapping(Mapping[_KT, _VT]):
     @overload
     def update(self: SupportsGetItem[str, _VT], m: Iterable[tuple[str, _VT]], /, **kwargs: _VT) -> None: ...
     @overload
-    def update(self: SupportsGetItem[str, _VT], **kwargs: _VT) -> None: ...
+    def update(self: SupportsGetItem[str, _VT], /, **kwargs: _VT) -> None: ...
 
 Text = str
 
@@ -889,18 +1033,21 @@ class IO(Generic[AnyStr]):
     def truncate(self, size: int | None = None, /) -> int: ...
     @abstractmethod
     def writable(self) -> bool: ...
+
     @abstractmethod
     @overload
     def write(self: IO[bytes], s: ReadableBuffer, /) -> int: ...
     @abstractmethod
     @overload
     def write(self, s: AnyStr, /) -> int: ...
+
     @abstractmethod
     @overload
     def writelines(self: IO[bytes], lines: Iterable[ReadableBuffer], /) -> None: ...
     @abstractmethod
     @overload
     def writelines(self, lines: Iterable[AnyStr], /) -> None: ...
+
     @abstractmethod
     def __next__(self) -> AnyStr: ...
     @abstractmethod
@@ -956,7 +1103,7 @@ if sys.version_info >= (3, 14):
         localns: Mapping[str, Any] | None = None,
         include_extras: bool = False,
         *,
-        format: Format | None = None,
+        format: Format | None = None,  # Default: Format.VALUE
     ) -> dict[str, Any]: no_effects()  # AnnotationForm
 
 else:
@@ -969,18 +1116,15 @@ else:
 
 def get_args(tp: Any) -> tuple[Any, ...]: no_effects()  # AnnotationForm
 
-if sys.version_info >= (3, 10):
-    @overload
-    def get_origin(tp: ParamSpecArgs | ParamSpecKwargs) -> ParamSpec: no_effects()
-    @overload
-    def get_origin(tp: UnionType) -> type[UnionType]: no_effects()
-
 @overload
-def get_origin(tp: GenericAlias) -> type:
-    no_effects()
-    no_effects()  # AnnotationForm
+def get_origin(tp: ParamSpecArgs | ParamSpecKwargs) -> ParamSpec: no_effects()
+@overload
+def get_origin(tp: UnionType) -> type[UnionType]: no_effects()
+@overload
+def get_origin(tp: GenericAlias) -> type: no_effects()
 @overload
 def get_origin(tp: Any) -> Any | None: ...  # AnnotationForm
+
 @overload
 def cast(typ: type[_T], val: Any) -> _T: no_effects()
 @overload
@@ -1010,24 +1154,34 @@ if sys.version_info >= (3, 11):
 class NamedTuple(tuple[Any, ...]):
     _field_defaults: ClassVar[dict[str, Any]]
     _fields: ClassVar[tuple[str, ...]]
+    __match_args__: ClassVar[tuple[str, ...]] = ...
     # __orig_bases__ sometimes exists on <3.12, but not consistently
     # So we only add it to the stub on 3.12+.
     if sys.version_info >= (3, 12):
         __orig_bases__: ClassVar[tuple[Any, ...]]
 
-    @overload
-    def __init__(self, typename: str, fields: Iterable[tuple[str, Any]], /) -> None: no_effects()
-    @overload
-    @typing_extensions.deprecated(
-        "Creating a typing.NamedTuple using keyword arguments is deprecated and support will be removed in Python 3.15"
-    )
-    def __init__(self, typename: str, fields: None = None, /, **kwargs: Any) -> None: ...
+    if sys.version_info >= (3, 15):
+        def __init__(self, typename: str, fields: Iterable[tuple[str, Any]], /) -> None: no_effects()
+    else:
+        @overload
+        def __init__(self, typename: str, fields: Iterable[tuple[str, Any]], /) -> None:
+            """Initialize self.  See help(type(self)) for accurate signature."""
+            no_effects()
+        @overload
+        @deprecated("Creating a typing.NamedTuple using keyword arguments is deprecated; support removed in Python 3.15")
+        def __init__(self, typename: str, fields: None = None, /, **kwargs: Any) -> None:
+            """Initialize self.  See help(type(self)) for accurate signature."""
+            ...
+
+    @final
     @classmethod
-    def _make(cls, iterable: Iterable[Any]) -> typing_extensions.Self: no_effects()
+    def _make(cls, iterable: Iterable[Any]) -> typing_extensions.Self: no_effects()  # ty:ignore[invalid-type-form]
+    @final
     def _asdict(self) -> dict[str, Any]: no_effects()
-    def _replace(self, **kwargs: Any) -> typing_extensions.Self: no_effects()
+    @final
+    def _replace(self, **kwargs: Any) -> typing_extensions.Self: no_effects()  # ty:ignore[invalid-type-form]
     if sys.version_info >= (3, 13):
-        def __replace__(self, **kwargs: Any) -> typing_extensions.Self: no_effects()
+        def __replace__(self, **kwargs: Any) -> typing_extensions.Self: no_effects()  # ty:ignore[invalid-type-form]
 
 # Internal mypy fallback type for all typed dicts (does not exist at runtime)
 # N.B. Keep this mostly in sync with typing_extensions._TypedDict/mypy_extensions._TypedDict
@@ -1044,6 +1198,10 @@ class _TypedDict(Mapping[str, object], metaclass=ABCMeta):
     if sys.version_info >= (3, 13):
         __readonly_keys__: ClassVar[frozenset[str]]
         __mutable_keys__: ClassVar[frozenset[str]]
+    if sys.version_info >= (3, 15):
+        # PEP 728
+        __closed__: ClassVar[bool | None]
+        __extra_items__: ClassVar[Any]  # AnnotationForm
 
     def copy(self) -> typing_extensions.Self: no_effects()
     # Using Never so that only calls using mypy plugin hook that specialize the signature
@@ -1056,14 +1214,25 @@ class _TypedDict(Mapping[str, object], metaclass=ABCMeta):
     def items(self) -> dict_items[str, object]: no_effects()
     def keys(self) -> dict_keys[str, object]: no_effects()
     def values(self) -> dict_values[str, object]: no_effects()
+
     @overload
-    def __or__(self, value: typing_extensions.Self, /) -> typing_extensions.Self: no_effects()
+    def __or__(self, value: typing_extensions.Self, /) -> typing_extensions.Self:
+        """Return self|value."""
+        no_effects()
     @overload
-    def __or__(self, value: dict[str, Any], /) -> dict[str, object]: ...
+    def __or__(self, value: dict[str, Any], /) -> dict[str, object]:
+        """Return self|value."""
+        ...
+
     @overload
-    def __ror__(self, value: typing_extensions.Self, /) -> typing_extensions.Self: no_effects()
+    def __ror__(self, value: typing_extensions.Self, /) -> typing_extensions.Self:
+        """Return value|self."""
+        no_effects()
     @overload
-    def __ror__(self, value: dict[str, Any], /) -> dict[str, object]: ...
+    def __ror__(self, value: dict[str, Any], /) -> dict[str, object]:
+        """Return value|self."""
+        ...
+
     # supposedly incompatible definitions of __or__ and __ior__
     def __ior__(self, value: typing_extensions.Self, /) -> typing_extensions.Self: mutation()  # type: ignore[misc]
 
@@ -1141,9 +1310,7 @@ else:
             def __or__(self, other: Any) -> _SpecialForm: no_effects()
             def __ror__(self, other: Any) -> _SpecialForm: no_effects()
 
-if sys.version_info >= (3, 10):
-    def is_typeddict(tp: object) -> bool: no_effects()
-
+def is_typeddict(tp: object) -> bool: no_effects()
 def _type_repr(obj: object) -> str: no_effects()
 
 if sys.version_info >= (3, 12):
@@ -1157,9 +1324,18 @@ if sys.version_info >= (3, 12):
     )
 
     def override(method: _F, /) -> _F: no_effects()
+
     @final
     class TypeAliasType:
-        def __new__(cls, name: str, value: Any, *, type_params: tuple[_TypeParameter, ...] = ()) -> Self: no_effects()
+        if sys.version_info >= (3, 15):
+            def __new__(
+                cls, name: str, value: Any, *, type_params: tuple[_TypeParameter, ...] = (), qualname: str | None = None
+            ) -> Self: no_effects()
+            @property
+            def __qualname__(self) -> str: ...
+        else:
+            def __new__(cls, name: str, value: Any, *, type_params: tuple[_TypeParameter, ...] = ()) -> Self: no_effects()
+
         @property
         def __value__(self) -> Any: no_effects()  # AnnotationForm
         @property
@@ -1171,16 +1347,24 @@ if sys.version_info >= (3, 12):
         # It's writable on types, but not on instances of TypeAliasType.
         @property
         def __module__(self) -> str | None: no_effects()  # type: ignore[override]
-        def __getitem__(self, parameters: Any, /) -> GenericAlias: no_effects()  # AnnotationForm
-        def __or__(self, right: Any, /) -> _SpecialForm: no_effects()
-        def __ror__(self, left: Any, /) -> _SpecialForm: no_effects()
+        def __getitem__(self, parameters: Any, /) -> GenericAlias:
+            """Return self[key]."""
+            no_effects()
+        def __or__(self, right: Any, /) -> _SpecialForm:
+            """Return self|value."""
+            no_effects()
+        def __ror__(self, left: Any, /) -> _SpecialForm:
+            """Return value|self."""
+            no_effects()
         if sys.version_info >= (3, 14):
+            def __iter__(self) -> Any: ...  # Unpack[Self]
             @property
             def evaluate_value(self) -> EvaluateFunc: no_effects()
 
 if sys.version_info >= (3, 13):
     def is_protocol(tp: type, /) -> bool: no_effects()
     def get_protocol_members(tp: type, /) -> frozenset[str]: no_effects()
+
     @final
     @type_check_only
     class _NoDefaultType: no_effects()

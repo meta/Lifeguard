@@ -5,7 +5,7 @@ from multiprocessing.context import BaseContext, Process
 from multiprocessing.queues import Queue, SimpleQueue
 from threading import Lock, Semaphore, Thread
 from types import TracebackType
-from typing import Any, Generic, TypeVar, overload
+from typing import Any, Final, Generic, TypeVar, overload
 from typing_extensions import TypeVarTuple, Unpack
 from weakref import ref
 
@@ -28,9 +28,9 @@ class _ThreadWakeup:
 
 def _python_exit() -> None: unsafe()
 
-EXTRA_QUEUED_CALLS: int
+EXTRA_QUEUED_CALLS: Final = 1
 
-_MAX_WINDOWS_WORKERS: int
+_MAX_WINDOWS_WORKERS: Final = 61
 
 class _RemoteTraceback(Exception):
     tb: str
@@ -97,7 +97,7 @@ class _SafeQueue(Queue[Future[Any]]):
 
     def _on_queue_feeder_error(self, e: Exception, obj: _CallItem) -> None: unsafe()
 
-def _get_chunks(*iterables: Any, chunksize: int) -> Generator[tuple[Any, ...], None, None]: no_effects()
+def _get_chunks(*iterables: Any, chunksize: int) -> Generator[tuple[Any, ...]]: no_effects()
 def _process_chunk(fn: Callable[..., _T], chunk: Iterable[tuple[Any, ...]]) -> list[_T]: unsafe()
 
 if sys.version_info >= (3, 11):
@@ -146,7 +146,13 @@ class _ExecutorManagerThread(Thread):
     def wait_result_broken_or_wakeup(self) -> tuple[Any, bool, str]: unsafe()
     def process_result_item(self, result_item: int | _ResultItem) -> None: unsafe()
     def is_shutting_down(self) -> bool: no_effects()
-    def terminate_broken(self, cause: str) -> None: unsafe()
+
+    if sys.version_info >= (3, 14):
+        # bpe_message parameter added in 3.14.7
+        def terminate_broken(self, cause: str, bpe_message: str | None = None) -> None: unsafe()
+    else:
+        def terminate_broken(self, cause: str) -> None: unsafe()
+
     def flag_executor_shutting_down(self) -> None: mutation()
     def shutdown_workers(self) -> None: unsafe()
     def join_executor_internals(self) -> None: unsafe()
@@ -162,7 +168,7 @@ class BrokenProcessPool(BrokenExecutor): ...
 
 class ProcessPoolExecutor(Executor):
     _mp_context: BaseContext | None
-    _initializer: Callable[..., None] | None
+    _initializer: Callable[..., object] | None
     _initargs: tuple[Any, ...]
     _executor_manager_thread: _ThreadWakeup
     _processes: MutableMapping[int, Process]

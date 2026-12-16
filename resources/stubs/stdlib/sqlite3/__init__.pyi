@@ -1,5 +1,5 @@
 import sys
-from _typeshed import MaybeNone, ReadableBuffer, StrOrBytesPath, SupportsLenAndGetItem, Unused
+from _typeshed import FloatInt, MaybeNone, ReadableBuffer, StrOrBytesPath, SupportsLenAndGetItem, Unused
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from sqlite3.dbapi2 import (
     PARSE_COLNAMES as PARSE_COLNAMES,
@@ -62,11 +62,14 @@ from sqlite3.dbapi2 import (
     threadsafety as threadsafety,
 )
 from types import TracebackType
-from typing import Any, Literal, Protocol, SupportsIndex, TypeVar, final, overload, type_check_only
-from typing_extensions import Self, TypeAlias
+from typing import Any, Literal, Protocol, SupportsIndex, TypeAlias, TypeVar, final, overload, type_check_only
+from typing_extensions import Self, disjoint_base
 
 if sys.version_info < (3, 14):
     from sqlite3.dbapi2 import version_info as version_info
+
+if sys.version_info >= (3, 15):
+    from sqlite3.dbapi2 import SQLITE_KEYWORDS as SQLITE_KEYWORDS
 
 if sys.version_info >= (3, 12):
     from sqlite3.dbapi2 import (
@@ -211,32 +214,36 @@ if sys.version_info >= (3, 11):
 if sys.version_info < (3, 12):
     from sqlite3.dbapi2 import enable_shared_cache as enable_shared_cache, version as version
 
-if sys.version_info < (3, 10):
-    from sqlite3.dbapi2 import OptimizedUnicode as OptimizedUnicode
-
 _CursorT = TypeVar("_CursorT", bound=Cursor)
-_SqliteData: TypeAlias = str | ReadableBuffer | int | float | None
+_SqliteData: TypeAlias = str | ReadableBuffer | float | int | None
 # Data that is passed through adapters can be of any type accepted by an adapter.
 _AdaptedInputData: TypeAlias = _SqliteData | Any
 # The Mapping must really be a dict, but making it invariant is too annoying.
 _Parameters: TypeAlias = SupportsLenAndGetItem[_AdaptedInputData] | Mapping[str, _AdaptedInputData]
+# Controls the legacy transaction handling mode of sqlite3.
+_IsolationLevel: TypeAlias = Literal["DEFERRED", "EXCLUSIVE", "IMMEDIATE"] | None
+_RowFactoryOptions: TypeAlias = type[Row] | Callable[[Cursor, tuple[Any, ...]], object] | None
 
+@type_check_only
 class _AnyParamWindowAggregateClass(Protocol):
     def step(self, *args: Any) -> object: ...
     def inverse(self, *args: Any) -> object: ...
     def value(self) -> _SqliteData: ...
     def finalize(self) -> _SqliteData: ...
 
+@type_check_only
 class _WindowAggregateClass(Protocol):
     step: Callable[..., object]
     inverse: Callable[..., object]
     def value(self) -> _SqliteData: ...
     def finalize(self) -> _SqliteData: ...
 
+@type_check_only
 class _AggregateProtocol(Protocol):
     def step(self, value: int, /) -> object: ...
     def finalize(self) -> int: ...
 
+@type_check_only
 class _SingleParamWindowAggregateClass(Protocol):
     def step(self, param: Any, /) -> object: ...
     def inverse(self, param: Any, /) -> object: ...
@@ -262,90 +269,116 @@ class OperationalError(DatabaseError): ...
 class ProgrammingError(DatabaseError): ...
 class Warning(Exception): ...
 
+_DataError: TypeAlias = DataError
+_DatabaseError: TypeAlias = DatabaseError
+_Error: TypeAlias = Error
+_IntegrityError: TypeAlias = IntegrityError
+_InterfaceError: TypeAlias = InterfaceError
+_InternalError: TypeAlias = InternalError
+_NotSupportedError: TypeAlias = NotSupportedError
+_OperationalError: TypeAlias = OperationalError
+_ProgrammingError: TypeAlias = ProgrammingError
+_Warning: TypeAlias = Warning
+
+@disjoint_base
 class Connection:
     @property
-    def DataError(self) -> type[DataError]:
-        no_effects()
+    def DataError(self) -> type[_DataError]: no_effects()
     @property
-    def DatabaseError(self) -> type[DatabaseError]:
-        no_effects()
+    def DatabaseError(self) -> type[_DatabaseError]: no_effects()
     @property
-    def Error(self) -> type[Error]:
-        no_effects()
+    def Error(self) -> type[_Error]: no_effects()
     @property
-    def IntegrityError(self) -> type[IntegrityError]:
-        no_effects()
+    def IntegrityError(self) -> type[_IntegrityError]: no_effects()
     @property
-    def InterfaceError(self) -> type[InterfaceError]:
-        no_effects()
+    def InterfaceError(self) -> type[_InterfaceError]: no_effects()
     @property
-    def InternalError(self) -> type[InternalError]:
-        no_effects()
+    def InternalError(self) -> type[_InternalError]: no_effects()
     @property
-    def NotSupportedError(self) -> type[NotSupportedError]:
-        no_effects()
+    def NotSupportedError(self) -> type[_NotSupportedError]: no_effects()
     @property
-    def OperationalError(self) -> type[OperationalError]:
-        no_effects()
+    def OperationalError(self) -> type[_OperationalError]: no_effects()
     @property
-    def ProgrammingError(self) -> type[ProgrammingError]:
-        no_effects()
+    def ProgrammingError(self) -> type[_ProgrammingError]: no_effects()
     @property
-    def Warning(self) -> type[Warning]:
-        no_effects()
+    def Warning(self) -> type[_Warning]: no_effects()
     @property
-    def in_transaction(self) -> bool:
-        no_effects()
-    isolation_level: str | None  # one of '', 'DEFERRED', 'IMMEDIATE' or 'EXCLUSIVE'
+    def in_transaction(self) -> bool: no_effects()
+    isolation_level: _IsolationLevel
     @property
-    def total_changes(self) -> int:
-        no_effects()
+    def total_changes(self) -> int: no_effects()
     if sys.version_info >= (3, 12):
         @property
-        def autocommit(self) -> int:
-            no_effects()
+        def autocommit(self) -> int: no_effects()
         @autocommit.setter
         def autocommit(self, val: int) -> None: ...
-    row_factory: Any
+
+    row_factory: _RowFactoryOptions
     text_factory: Any
     if sys.version_info >= (3, 12):
         def __init__(
             self,
             database: StrOrBytesPath,
-            timeout: float = ...,
-            detect_types: int = ...,
-            isolation_level: str | None = ...,
-            check_same_thread: bool = ...,
+            timeout: FloatInt = 5.0,
+            detect_types: int = 0,
+            isolation_level: _IsolationLevel = "DEFERRED",
+            check_same_thread: bool = True,
             factory: type[Connection] | None = ...,
-            cached_statements: int = ...,
-            uri: bool = ...,
+            cached_statements: int = 128,
+            uri: bool = False,
             autocommit: bool = ...,
-        ) -> None:
-            unsafe()
+        ) -> None: unsafe()
     else:
         def __init__(
             self,
             database: StrOrBytesPath,
-            timeout: float = ...,
-            detect_types: int = ...,
-            isolation_level: str | None = ...,
-            check_same_thread: bool = ...,
+            timeout: FloatInt = 5.0,
+            detect_types: int = 0,
+            isolation_level: _IsolationLevel = "DEFERRED",
+            check_same_thread: bool = True,
             factory: type[Connection] | None = ...,
-            cached_statements: int = ...,
-            uri: bool = ...,
-        ) -> None:
-            unsafe()
+            cached_statements: int = 128,
+            uri: bool = False,
+        ) -> None: unsafe()
 
     def close(self) -> None:
+        """
+        Close the database connection.
+
+        Any pending transaction is not committed implicitly.
+        """
         unsafe()
     if sys.version_info >= (3, 11):
         def blobopen(self, table: str, column: str, row: int, /, *, readonly: bool = False, name: str = "main") -> Blob:
+            """
+            Open and return a BLOB object.
+
+            table
+              Table name.
+            column
+              Column name.
+            row
+              Row index.
+            readonly
+              Open the BLOB without write permissions.
+            name
+              Database name.
+            """
             unsafe()
 
     def commit(self) -> None:
+        """
+        Commit any pending transaction to the database.
+
+        If there is no open transaction, this method is a no-op.
+        """
         unsafe()
-    def create_aggregate(self, name: str, n_arg: int, aggregate_class: Callable[[], _AggregateProtocol]) -> None:
-        unsafe()
+    if sys.version_info >= (3, 15):
+        def create_aggregate(self, name: str, n_arg: int, aggregate_class: Callable[[], _AggregateProtocol], /) -> None: unsafe()
+    else:
+        def create_aggregate(self, name: str, n_arg: int, aggregate_class: Callable[[], _AggregateProtocol]) -> None:
+            """Creates a new aggregate."""
+            unsafe()
     if sys.version_info >= (3, 11):
         # num_params determines how many params will be passed to the aggregate class. We provide an overload
         # for the case where num_params = 1, which is expected to be the common case.
@@ -353,63 +386,133 @@ class Connection:
         def create_window_function(
             self, name: str, num_params: Literal[1], aggregate_class: Callable[[], _SingleParamWindowAggregateClass] | None, /
         ) -> None:
+            """
+            Creates or redefines an aggregate window function. Non-standard.
+
+            name
+              The name of the SQL aggregate window function to be created or
+              redefined.
+            num_params
+              The number of arguments the step and inverse methods takes.
+            aggregate_class
+              A class with step(), finalize(), value(), and inverse() methods.
+              Set to None to clear the window function.
+            """
             unsafe()
         # And for num_params = -1, which means the aggregate must accept any number of parameters.
         @overload
         def create_window_function(
             self, name: str, num_params: Literal[-1], aggregate_class: Callable[[], _AnyParamWindowAggregateClass] | None, /
-        ) -> None: ...
+        ) -> None:
+            """
+            Creates or redefines an aggregate window function. Non-standard.
+
+            name
+              The name of the SQL aggregate window function to be created or
+              redefined.
+            num_params
+              The number of arguments the step and inverse methods takes.
+            aggregate_class
+              A class with step(), finalize(), value(), and inverse() methods.
+              Set to None to clear the window function.
+            """
+            ...
         @overload
         def create_window_function(
             self, name: str, num_params: int, aggregate_class: Callable[[], _WindowAggregateClass] | None, /
-        ) -> None: ...
+        ) -> None:
+            """
+            Creates or redefines an aggregate window function. Non-standard.
 
-    def create_collation(self, name: str, callback: Callable[[str, str], int | SupportsIndex] | None, /) -> None:
+            name
+              The name of the SQL aggregate window function to be created or
+              redefined.
+            num_params
+              The number of arguments the step and inverse methods takes.
+            aggregate_class
+              A class with step(), finalize(), value(), and inverse() methods.
+              Set to None to clear the window function.
+            """
+            ...
+
+    def create_collation(self, name: str, callback: Callable[[str, str], SupportsIndex] | None, /) -> None:
+        """Creates a collation function."""
         unsafe()
-    def create_function(
-        self, name: str, narg: int, func: Callable[..., _SqliteData] | None, *, deterministic: bool = False
-    ) -> None:
-        unsafe()
+    if sys.version_info >= (3, 15):
+        def create_function(
+            self, name: str, narg: int, func: Callable[..., _SqliteData] | None, /, *, deterministic: bool = False
+        ) -> None: unsafe()
+    else:
+        def create_function(
+            self, name: str, narg: int, func: Callable[..., _SqliteData] | None, *, deterministic: bool = False
+        ) -> None:
+            """Creates a new function."""
+            unsafe()
+
     @overload
     def cursor(self, factory: None = None) -> Cursor:
+        """Return a cursor for the connection."""
         unsafe()
     @overload
-    def cursor(self, factory: Callable[[Connection], _CursorT]) -> _CursorT: ...
+    def cursor(self, factory: Callable[[Connection], _CursorT]) -> _CursorT:
+        """Return a cursor for the connection."""
+        ...
+
     def execute(self, sql: str, parameters: _Parameters = ..., /) -> Cursor:
+        """Executes an SQL statement."""
         unsafe()
     def executemany(self, sql: str, parameters: Iterable[_Parameters], /) -> Cursor:
+        """Repeatedly executes an SQL statement."""
         unsafe()
     def executescript(self, sql_script: str, /) -> Cursor:
+        """Executes multiple SQL statements at once."""
         unsafe()
     def interrupt(self) -> None:
+        """Abort any pending database operation."""
         unsafe()
     if sys.version_info >= (3, 13):
-        def iterdump(self, *, filter: str | None = None) -> Generator[str, None, None]:
-            unsafe()
+        def iterdump(self, *, filter: str | None = None) -> Generator[str]: unsafe()
     else:
-        def iterdump(self) -> Generator[str, None, None]:
+        def iterdump(self) -> Generator[str]:
+            """Returns iterator to the dump of the database in an SQL text format."""
             unsafe()
 
     def rollback(self) -> None:
+        """
+        Roll back to the start of any pending transaction.
+
+        If there is no open transaction, this method is a no-op.
+        """
         unsafe()
-    def set_authorizer(
-        self, authorizer_callback: Callable[[int, str | None, str | None, str | None, str | None], int] | None
-    ) -> None:
-        unsafe()
-    def set_progress_handler(self, progress_handler: Callable[[], int | None] | None, n: int) -> None:
-        unsafe()
-    def set_trace_callback(self, trace_callback: Callable[[str], object] | None) -> None:
-        unsafe()
+    if sys.version_info >= (3, 15):
+        def set_authorizer(
+            self, authorizer_callback: Callable[[int, str | None, str | None, str | None, str | None], int] | None, /
+        ) -> None: unsafe()
+        def set_progress_handler(self, progress_handler: Callable[[], int | None] | None, /, n: int) -> None: unsafe()
+        def set_trace_callback(self, trace_callback: Callable[[str], object] | None, /) -> None: unsafe()
+    else:
+        def set_authorizer(
+            self, authorizer_callback: Callable[[int, str | None, str | None, str | None, str | None], int] | None
+        ) -> None:
+            """Sets authorizer callback."""
+            unsafe()
+        def set_progress_handler(self, progress_handler: Callable[[], int | None] | None, n: int) -> None:
+            """Sets progress handler callback."""
+            unsafe()
+        def set_trace_callback(self, trace_callback: Callable[[str], object] | None) -> None:
+            """Sets a trace callback called for each SQL statement (passed as unicode)."""
+            unsafe()
     # enable_load_extension and load_extension is not available on python distributions compiled
     # without sqlite3 loadable extension support. see footnotes https://docs.python.org/3/library/sqlite3.html#f1
     def enable_load_extension(self, enable: bool, /) -> None:
+        """Enable dynamic loading of SQLite extension modules."""
         unsafe()
     if sys.version_info >= (3, 12):
         def load_extension(self, name: str, /, *, entrypoint: str | None = None) -> None:
+            """Load SQLite extension module."""
             unsafe()
     else:
-        def load_extension(self, name: str, /) -> None:
-            unsafe()
+        def load_extension(self, name: str, /) -> None: unsafe()
 
     def backup(
         self,
@@ -418,109 +521,204 @@ class Connection:
         pages: int = -1,
         progress: Callable[[int, int, int], object] | None = None,
         name: str = "main",
-        sleep: float = 0.25,
+        sleep: FloatInt = 0.25,
     ) -> None:
+        """Makes a backup of the database."""
         unsafe()
     if sys.version_info >= (3, 11):
         def setlimit(self, category: int, limit: int, /) -> int:
+            """
+            Set connection run-time limits.
+
+              category
+                The limit category to be set.
+              limit
+                The new limit. If the new limit is a negative number, the limit is
+                unchanged.
+
+            Attempts to increase a limit above its hard upper bound are silently truncated
+            to the hard upper bound. Regardless of whether or not the limit was changed,
+            the prior value of the limit is returned.
+            """
             unsafe()
         def getlimit(self, category: int, /) -> int:
+            """
+            Get connection run-time limits.
+
+            category
+              The limit category to be queried.
+            """
             no_effects()
         def serialize(self, *, name: str = "main") -> bytes:
+            """
+            Serialize a database into a byte string.
+
+              name
+                Which database to serialize.
+
+            For an ordinary on-disk database file, the serialization is just a copy of the
+            disk file. For an in-memory database or a "temp" database, the serialization is
+            the same sequence of bytes which would be written to disk if that database
+            were backed up to disk.
+            """
             no_effects()
         def deserialize(self, data: ReadableBuffer, /, *, name: str = "main") -> None:
+            """
+            Load a serialized database.
+
+              data
+                The serialized database content.
+              name
+                Which database to reopen with the deserialization.
+
+            The deserialize interface causes the database connection to disconnect from the
+            target database, and then reopen it as an in-memory database based on the given
+            serialized data.
+
+            The deserialize interface will fail with SQLITE_BUSY if the database is
+            currently in a read transaction or is involved in a backup operation.
+            """
             unsafe()
     if sys.version_info >= (3, 12):
         def getconfig(self, op: int, /) -> bool:
+            """
+            Query a boolean connection configuration option.
+
+            op
+              The configuration verb; one of the sqlite3.SQLITE_DBCONFIG codes.
+            """
             no_effects()
         def setconfig(self, op: int, enable: bool = True, /) -> bool:
+            """
+            Set a boolean connection configuration option.
+
+            op
+              The configuration verb; one of the sqlite3.SQLITE_DBCONFIG codes.
+            """
             unsafe()
 
     def __call__(self, sql: str, /) -> _Statement:
+        """Call self as a function."""
         unsafe()
     def __enter__(self) -> Self:
+        """
+        Called when the connection is used as a context manager.
+
+        Returns itself as a convenience to the caller.
+        """
         no_effects()
     def __exit__(
         self, type: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None, /
     ) -> Literal[False]:
+        """
+        Called when the connection is used as a context manager.
+
+        If there was any exception, a rollback takes place; otherwise we commit.
+        """
         unsafe()
 
+@disjoint_base
 class Cursor:
     arraysize: int
     @property
-    def connection(self) -> Connection:
-        no_effects()
+    def connection(self) -> Connection: no_effects()
     # May be None, but using `| MaybeNone` (`| Any`) instead to avoid slightly annoying false positives.
     @property
-    def description(self) -> tuple[tuple[str, None, None, None, None, None, None], ...] | MaybeNone:
-        no_effects()
+    def description(self) -> tuple[tuple[str, None, None, None, None, None, None], ...] | MaybeNone: no_effects()
     @property
-    def lastrowid(self) -> int | None:
-        no_effects()
-    row_factory: Callable[[Cursor, Row], object] | None
+    def lastrowid(self) -> int | None: no_effects()
+    row_factory: _RowFactoryOptions
     @property
-    def rowcount(self) -> int:
-        no_effects()
-    def __init__(self, cursor: Connection, /) -> None:
-        no_effects()
+    def rowcount(self) -> int: no_effects()
+    def __init__(self, cursor: Connection, /) -> None: no_effects()
     def close(self) -> None:
+        """Closes the cursor."""
         unsafe()
     def execute(self, sql: str, parameters: _Parameters = (), /) -> Self:
+        """Executes an SQL statement."""
         unsafe()
     def executemany(self, sql: str, seq_of_parameters: Iterable[_Parameters], /) -> Self:
+        """Repeatedly executes an SQL statement."""
         unsafe()
     def executescript(self, sql_script: str, /) -> Cursor:
+        """Executes multiple SQL statements at once."""
         unsafe()
     def fetchall(self) -> list[Any]:
+        """Fetches all rows from the resultset."""
         unsafe()
     def fetchmany(self, size: int | None = 1) -> list[Any]:
+        """
+        Fetches several rows from the resultset.
+
+        size
+          The default value is set by the Cursor.arraysize attribute.
+        """
         unsafe()
     # Returns either a row (as created by the row_factory) or None, but
     # putting None in the return annotation causes annoying false positives.
     def fetchone(self) -> Any:
+        """Fetches one row from the resultset."""
         unsafe()
-    def setinputsizes(self, sizes: Unused, /) -> None:  # does nothing
+    def setinputsizes(self, sizes: Unused, /) -> None:
+        """Required by DB-API. Does nothing in sqlite3."""
         no_effects()
-    def setoutputsize(self, size: Unused, column: Unused = None, /) -> None:  # does nothing
+    def setoutputsize(self, size: Unused, column: Unused = None, /) -> None:
+        """Required by DB-API. Does nothing in sqlite3."""
         no_effects()
     def __iter__(self) -> Self:
+        """Implement iter(self)."""
         unsafe()
     def __next__(self) -> Any:
+        """Implement next(self)."""
         unsafe()
 
 @final
 class PrepareProtocol:
-    def __init__(self, *args: object, **kwargs: object) -> None:
+    def __init__(self, *args: object, **kwargs: object) -> None: no_effects()
+
+@disjoint_base
+class Row(Sequence[Any]):
+    def __new__(cls, cursor: Cursor, data: tuple[Any, ...], /) -> Self: no_effects()
+    def keys(self) -> list[str]:
+        """Returns the keys of the row."""
         no_effects()
 
-class Row(Sequence[Any]):
-    def __new__(cls, cursor: Cursor, data: tuple[Any, ...], /) -> Self:
-        no_effects()
-    def keys(self) -> list[str]:
-        no_effects()
-    @overload
+    @overload  # Note: really needs int instead of SupportsIndex
     def __getitem__(self, key: int | str, /) -> Any:
+        """Return self[key]."""
         no_effects()
-    @overload
-    def __getitem__(self, key: slice, /) -> tuple[Any, ...]: ...
+    @overload  # Note: SupportsIndex does work within slices.
+    def __getitem__(self, key: slice[SupportsIndex | None], /) -> tuple[Any, ...]:
+        """Return self[key]."""
+        ...
+
     def __hash__(self) -> int:
+        """Return hash(self)."""
         no_effects()
     def __iter__(self) -> Iterator[Any]:
+        """Implement iter(self)."""
         no_effects()
     def __len__(self) -> int:
+        """Return len(self)."""
         no_effects()
     # These return NotImplemented for anything that is not a Row.
     def __eq__(self, value: object, /) -> bool:
+        """Return self==value."""
         no_effects()
     def __ge__(self, value: object, /) -> bool:
+        """Return self>=value."""
         no_effects()
     def __gt__(self, value: object, /) -> bool:
+        """Return self>value."""
         no_effects()
     def __le__(self, value: object, /) -> bool:
+        """Return self<=value."""
         no_effects()
     def __lt__(self, value: object, /) -> bool:
+        """Return self<value."""
         no_effects()
     def __ne__(self, value: object, /) -> bool:
+        """Return self!=value."""
         no_effects()
 
 # This class is not exposed. It calls itself sqlite3.Statement.
@@ -532,23 +730,53 @@ if sys.version_info >= (3, 11):
     @final
     class Blob:
         def close(self) -> None:
+            """Close the blob."""
             unsafe()
         def read(self, length: int = -1, /) -> bytes:
+            """
+            Read data at the current offset position.
+
+              length
+                Read length in bytes.
+
+            If the end of the blob is reached, the data up to end of file will be returned.
+            When length is not specified, or is negative, Blob.read() will read until the
+            end of the blob.
+            """
             unsafe()
         def write(self, data: ReadableBuffer, /) -> None:
+            """
+            Write data at the current offset.
+
+            This function cannot change the blob length.  Writing beyond the end of the
+            blob will result in an exception being raised.
+            """
             unsafe()
         def tell(self) -> int:
+            """Return the current access position for the blob."""
             no_effects()
         # whence must be one of os.SEEK_SET, os.SEEK_CUR, os.SEEK_END
         def seek(self, offset: int, origin: int = 0, /) -> None:
+            """
+            Set the current access position to offset.
+
+            The origin argument defaults to os.SEEK_SET (absolute blob positioning).
+            Other values for origin are os.SEEK_CUR (seek relative to the current position)
+            and os.SEEK_END (seek relative to the blob's end).
+            """
             unsafe()
         def __len__(self) -> int:
+            """Return len(self)."""
             no_effects()
         def __enter__(self) -> Self:
+            """Blob context manager enter."""
             no_effects()
         def __exit__(self, type: object, val: object, tb: object, /) -> Literal[False]:
+            """Blob context manager exit."""
             unsafe()
         def __getitem__(self, key: SupportsIndex | slice, /) -> int:
+            """Return self[key]."""
             unsafe()
         def __setitem__(self, key: SupportsIndex | slice, value: int, /) -> None:
+            """Set self[key] to value."""
             unsafe()

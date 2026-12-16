@@ -3,8 +3,8 @@ from _weakref import getweakrefcount as getweakrefcount, getweakrefs as getweakr
 from _weakrefset import WeakSet as WeakSet
 from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
 from types import GenericAlias
-from typing import Any, ClassVar, Generic, TypeVar, final, overload
-from typing_extensions import ParamSpec, Self
+from typing import Any, ClassVar, Generic, ParamSpec, TypeVar, final, overload
+from typing_extensions import Self, disjoint_base
 
 __all__ = [
     "ref",
@@ -41,35 +41,51 @@ ProxyTypes: tuple[type[Any], ...]
 
 @final
 class CallableProxyType(Generic[_CallableT]):  # "weakcallableproxy"
-    def __eq__(self, value: object, /) -> bool: ...
+    def __eq__(self, value: object, /) -> bool:
+        """Return self==value."""
+        ...
     def __getattr__(self, attr: str) -> Any: ...
     __call__: _CallableT
     __hash__: ClassVar[None]  # type: ignore[assignment]
 
 @final
 class ProxyType(Generic[_T]):  # "weakproxy"
-    def __eq__(self, value: object, /) -> bool: ...
+    def __eq__(self, value: object, /) -> bool:
+        """Return self==value."""
+        ...
     def __getattr__(self, attr: str) -> Any: ...
     __hash__: ClassVar[None]  # type: ignore[assignment]
 
+@disjoint_base
 class ReferenceType(Generic[_T]):  # "weakref"
     __callback__: Callable[[Self], Any]
     def __new__(cls, o: _T, callback: Callable[[Self], Any] | None = ..., /) -> Self: unsafe()
-    def __call__(self) -> _T | None: no_effects()
-    def __eq__(self, value: object, /) -> bool: ...
-    def __hash__(self) -> int: ...
-    def __class_getitem__(cls, item: Any, /) -> GenericAlias: no_effects()
+    def __call__(self) -> _T | None:
+        """Call self as a function."""
+        no_effects()
+    def __eq__(self, value: object, /) -> bool:
+        """Return self==value."""
+        ...
+    def __hash__(self) -> int:
+        """Return hash(self)."""
+        ...
+    def __class_getitem__(cls, item: Any, /) -> GenericAlias:
+        """See PEP 585"""
+        no_effects()
 
 ref = ReferenceType
 
 # everything below here is implemented in weakref.py
 
 class WeakMethod(ref[_CallableT]):
+    __slots__ = ("_func_ref", "_meth_type", "_alive", "__weakref__")
     def __new__(cls, meth: _CallableT, callback: Callable[[Self], Any] | None = None) -> Self: unsafe()
     def __call__(self) -> _CallableT | None: no_effects()
     def __eq__(self, other: object) -> bool: ...
     def __ne__(self, other: object) -> bool: ...
-    def __hash__(self) -> int: ...
+    def __hash__(self) -> int:
+        """Return hash(self)."""
+        ...
 
 class WeakValueDictionary(MutableMapping[_KT, _VT]):
     @overload
@@ -87,6 +103,7 @@ class WeakValueDictionary(MutableMapping[_KT, _VT]):
         /,
         **kwargs: _VT,
     ) -> None: ...
+
     def __len__(self) -> int: no_effects()
     def __getitem__(self, key: _KT) -> _VT: ...
     def __setitem__(self, key: _KT, value: _VT) -> None: mutation()
@@ -96,12 +113,14 @@ class WeakValueDictionary(MutableMapping[_KT, _VT]):
     def copy(self) -> WeakValueDictionary[_KT, _VT]: ...
     __copy__ = copy
     def __deepcopy__(self, memo: Any) -> Self: ...
+
     @overload
     def get(self, key: _KT, default: None = None) -> _VT | None: ...
     @overload
     def get(self, key: _KT, default: _VT) -> _VT: ...
     @overload
     def get(self, key: _KT, default: _T) -> _VT | _T: ...
+
     # These are incompatible with Mapping
     def keys(self) -> Iterator[_KT]: no_effects()  # type: ignore[override]
     def values(self) -> Iterator[_VT]: no_effects()  # type: ignore[override]
@@ -109,20 +128,24 @@ class WeakValueDictionary(MutableMapping[_KT, _VT]):
     def itervaluerefs(self) -> Iterator[KeyedRef[_KT, _VT]]: ...
     def valuerefs(self) -> list[KeyedRef[_KT, _VT]]: ...
     def setdefault(self, key: _KT, default: _VT) -> _VT: mutation()
+
     @overload
     def pop(self, key: _KT) -> _VT: mutation()
     @overload
     def pop(self, key: _KT, default: _VT) -> _VT: ...
     @overload
     def pop(self, key: _KT, default: _T) -> _VT | _T: ...
+
     @overload
     def update(self, other: SupportsKeysAndGetItem[_KT, _VT], /, **kwargs: _VT) -> None: mutation()
     @overload
     def update(self, other: Iterable[tuple[_KT, _VT]], /, **kwargs: _VT) -> None: ...
     @overload
     def update(self, other: None = None, /, **kwargs: _VT) -> None: ...
+
     def __or__(self, other: Mapping[_T1, _T2]) -> WeakValueDictionary[_KT | _T1, _VT | _T2]: ...
     def __ror__(self, other: Mapping[_T1, _T2]) -> WeakValueDictionary[_KT | _T1, _VT | _T2]: ...
+
     # WeakValueDictionary.__ior__ should be kept roughly in line with MutableMapping.update()
     @overload  # type: ignore[misc]
     def __ior__(self, other: SupportsKeysAndGetItem[_KT, _VT]) -> Self: mutation()
@@ -130,6 +153,7 @@ class WeakValueDictionary(MutableMapping[_KT, _VT]):
     def __ior__(self, other: Iterable[tuple[_KT, _VT]]) -> Self: ...
 
 class KeyedRef(ref[_T], Generic[_KT, _T]):
+    __slots__ = ("key",)
     key: _KT
     def __new__(type, ob: _T, callback: Callable[[Self], Any], key: _KT) -> Self: unsafe()
     def __init__(self, ob: _T, callback: Callable[[Self], Any], key: _KT) -> None: unsafe()
@@ -139,6 +163,7 @@ class WeakKeyDictionary(MutableMapping[_KT, _VT]):
     def __init__(self, dict: None = None) -> None: ...
     @overload
     def __init__(self, dict: Mapping[_KT, _VT] | Iterable[tuple[_KT, _VT]]) -> None: ...
+
     def __len__(self) -> int: no_effects()
     def __getitem__(self, key: _KT) -> _VT: ...
     def __setitem__(self, key: _KT, value: _VT) -> None: mutation()
@@ -148,36 +173,43 @@ class WeakKeyDictionary(MutableMapping[_KT, _VT]):
     def copy(self) -> WeakKeyDictionary[_KT, _VT]: ...
     __copy__ = copy
     def __deepcopy__(self, memo: Any) -> Self: ...
+
     @overload
     def get(self, key: _KT, default: None = None) -> _VT | None: ...
     @overload
     def get(self, key: _KT, default: _VT) -> _VT: ...
     @overload
     def get(self, key: _KT, default: _T) -> _VT | _T: ...
+
     # These are incompatible with Mapping
     def keys(self) -> Iterator[_KT]: no_effects()  # type: ignore[override]
     def values(self) -> Iterator[_VT]: no_effects()  # type: ignore[override]
     def items(self) -> Iterator[tuple[_KT, _VT]]: no_effects()  # type: ignore[override]
     def keyrefs(self) -> list[ref[_KT]]: no_effects()
+
     # Keep WeakKeyDictionary.setdefault in line with MutableMapping.setdefault, modulo positional-only differences
     @overload
     def setdefault(self: WeakKeyDictionary[_KT, _VT | None], key: _KT, default: None = None) -> _VT: mutation()
     @overload
     def setdefault(self, key: _KT, default: _VT) -> _VT: ...
+
     @overload
     def pop(self, key: _KT) -> _VT: mutation()
     @overload
     def pop(self, key: _KT, default: _VT) -> _VT: ...
     @overload
     def pop(self, key: _KT, default: _T) -> _VT | _T: ...
+
     @overload
     def update(self, dict: SupportsKeysAndGetItem[_KT, _VT], /, **kwargs: _VT) -> None: mutation()
     @overload
     def update(self, dict: Iterable[tuple[_KT, _VT]], /, **kwargs: _VT) -> None: ...
     @overload
     def update(self, dict: None = None, /, **kwargs: _VT) -> None: ...
+
     def __or__(self, other: Mapping[_T1, _T2]) -> WeakKeyDictionary[_KT | _T1, _VT | _T2]: ...
     def __ror__(self, other: Mapping[_T1, _T2]) -> WeakKeyDictionary[_KT | _T1, _VT | _T2]: ...
+
     # WeakKeyDictionary.__ior__ should be kept roughly in line with MutableMapping.update()
     @overload  # type: ignore[misc]
     def __ior__(self, other: SupportsKeysAndGetItem[_KT, _VT]) -> Self: mutation()
@@ -185,10 +217,21 @@ class WeakKeyDictionary(MutableMapping[_KT, _VT]):
     def __ior__(self, other: Iterable[tuple[_KT, _VT]]) -> Self: ...
 
 class finalize(Generic[_P, _T]):
+    __slots__ = ()
     def __init__(self, obj: _T, func: Callable[_P, Any], /, *args: _P.args, **kwargs: _P.kwargs) -> None: unsafe()
     def __call__(self, _: Any = None) -> Any | None: unsafe()
     def detach(self) -> tuple[_T, Callable[_P, Any], tuple[Any, ...], dict[str, Any]] | None: unsafe()
     def peek(self) -> tuple[_T, Callable[_P, Any], tuple[Any, ...], dict[str, Any]] | None: no_effects()
     @property
-    def alive(self) -> bool: no_effects()
-    atexit: bool
+    def alive(self) -> bool:
+        """Whether finalizer is alive"""
+        no_effects()
+
+    @property
+    def atexit(self) -> bool:
+        """Whether finalizer should be called at exit"""
+        ...
+    @atexit.setter
+    def atexit(self, value: bool) -> None:
+        """Whether finalizer should be called at exit"""
+        ...

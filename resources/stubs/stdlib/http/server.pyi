@@ -4,24 +4,17 @@ import io
 import socketserver
 import sys
 from _ssl import _PasswordType
-from _typeshed import ReadableBuffer, StrOrBytesPath, StrPath, SupportsRead, SupportsWrite
+from _typeshed import FloatInt, ReadableBuffer, StrOrBytesPath, StrPath, SupportsRead, SupportsWrite
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from ssl import Purpose, SSLContext
 from typing import Any, AnyStr, BinaryIO, ClassVar, Protocol, type_check_only
 from typing_extensions import Self, deprecated
 
+__all__ = ["HTTPServer", "ThreadingHTTPServer", "BaseHTTPRequestHandler", "SimpleHTTPRequestHandler"]
+if sys.version_info < (3, 15):
+    __all__ += ["CGIHTTPRequestHandler"]
 if sys.version_info >= (3, 14):
-    __all__ = [
-        "HTTPServer",
-        "ThreadingHTTPServer",
-        "HTTPSServer",
-        "ThreadingHTTPSServer",
-        "BaseHTTPRequestHandler",
-        "SimpleHTTPRequestHandler",
-        "CGIHTTPRequestHandler",
-    ]
-else:
-    __all__ = ["HTTPServer", "ThreadingHTTPServer", "BaseHTTPRequestHandler", "SimpleHTTPRequestHandler", "CGIHTTPRequestHandler"]
+    __all__ = ["HTTPSServer", "ThreadingHTTPSServer"]
 
 class HTTPServer(socketserver.TCPServer):
     server_name: str
@@ -77,6 +70,8 @@ class BaseHTTPRequestHandler(socketserver.StreamRequestHandler):
     protocol_version: str
     MessageClass: type
     responses: Mapping[int, tuple[str, str]]
+    if sys.version_info >= (3, 15):
+        default_content_type: str
     default_request_version: str  # undocumented
     weekdayname: ClassVar[Sequence[str]]  # undocumented
     monthname: ClassVar[Sequence[str | None]]  # undocumented
@@ -92,7 +87,7 @@ class BaseHTTPRequestHandler(socketserver.StreamRequestHandler):
     def log_error(self, format: str, *args: Any) -> None: unsafe()
     def log_message(self, format: str, *args: Any) -> None: unsafe()
     def version_string(self) -> str: no_effects()
-    def date_time_string(self, timestamp: float | None = None) -> str: no_effects()
+    def date_time_string(self, timestamp: FloatInt | None = None) -> str: no_effects()
     def log_date_time_string(self) -> str: no_effects()
     def address_string(self) -> str: no_effects()
     def parse_request(self) -> bool: unsafe()  # undocumented
@@ -102,14 +97,26 @@ class SimpleHTTPRequestHandler(BaseHTTPRequestHandler):
     if sys.version_info >= (3, 12):
         index_pages: ClassVar[tuple[str, ...]]
     directory: str
-    def __init__(
-        self,
-        request: socketserver._RequestType,
-        client_address: _socket._RetAddress,
-        server: socketserver.BaseServer,
-        *,
-        directory: StrPath | None = None,
-    ) -> None: unsafe()
+    if sys.version_info >= (3, 15):
+        def __init__(
+            self,
+            request: socketserver._RequestType,
+            client_address: _socket._RetAddress,
+            server: socketserver.BaseServer,
+            *,
+            directory: StrPath | None = None,
+            extra_response_headers: Mapping[str, str] | None = None,
+        ) -> None: unsafe()
+    else:
+        def __init__(
+            self,
+            request: socketserver._RequestType,
+            client_address: _socket._RetAddress,
+            server: socketserver.BaseServer,
+            *,
+            directory: StrPath | None = None,
+        ) -> None: unsafe()
+
     def do_GET(self) -> None: unsafe()
     def do_HEAD(self) -> None: unsafe()
     def send_head(self) -> io.BytesIO | BinaryIO | None: unsafe()  # undocumented
@@ -119,12 +126,14 @@ class SimpleHTTPRequestHandler(BaseHTTPRequestHandler):
     def guess_type(self, path: StrPath) -> str: no_effects()  # undocumented
 
 def executable(path: StrPath) -> bool: unsafe()  # undocumented
-@deprecated("Deprecated in Python 3.13; removal scheduled for Python 3.15")
-class CGIHTTPRequestHandler(SimpleHTTPRequestHandler):
-    cgi_directories: list[str]
-    have_fork: bool  # undocumented
-    def do_POST(self) -> None: unsafe()
-    def is_cgi(self) -> bool: no_effects()  # undocumented
-    def is_executable(self, path: StrPath) -> bool: unsafe()  # undocumented
-    def is_python(self, path: StrPath) -> bool: no_effects()  # undocumented
-    def run_cgi(self) -> None: unsafe()  # undocumented
+
+if sys.version_info < (3, 15):
+    @deprecated("Deprecated and unsafe; removed in Python 3.15.")
+    class CGIHTTPRequestHandler(SimpleHTTPRequestHandler):
+        cgi_directories: list[str]
+        have_fork: bool  # undocumented
+        def do_POST(self) -> None: unsafe()
+        def is_cgi(self) -> bool: no_effects()  # undocumented
+        def is_executable(self, path: StrPath) -> bool: unsafe()  # undocumented
+        def is_python(self, path: StrPath) -> bool: no_effects()  # undocumented
+        def run_cgi(self) -> None: unsafe()  # undocumented

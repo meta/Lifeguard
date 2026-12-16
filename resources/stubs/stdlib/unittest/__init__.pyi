@@ -52,7 +52,6 @@ __all__ = [
 ]
 _FT = TypeVar("_FT", bound=Callable[..., Any])
 
-
 if sys.version_info < (3, 13):
     from .loader import findTestCases as findTestCases, getTestCaseNames as getTestCaseNames, makeSuite as makeSuite
 

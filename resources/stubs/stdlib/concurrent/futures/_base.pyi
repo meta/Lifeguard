@@ -1,11 +1,11 @@
 import sys
 import threading
-from _typeshed import Unused
+from _typeshed import FloatInt, Unused
 from collections.abc import Callable, Iterable, Iterator
 from logging import Logger
 from types import GenericAlias, TracebackType
-from typing import Any, Final, Generic, NamedTuple, Protocol, TypeVar
-from typing_extensions import ParamSpec, Self
+from typing import Any, Final, Generic, NamedTuple, ParamSpec, Protocol, TypeVar, type_check_only
+from typing_extensions import Self
 
 FIRST_COMPLETED: Final = "FIRST_COMPLETED"
 FIRST_EXCEPTION: Final = "FIRST_EXCEPTION"
@@ -15,8 +15,7 @@ RUNNING: Final = "RUNNING"
 CANCELLED: Final = "CANCELLED"
 CANCELLED_AND_NOTIFIED: Final = "CANCELLED_AND_NOTIFIED"
 FINISHED: Final = "FINISHED"
-_FUTURE_STATES: list[str]
-_STATE_TO_DESCRIPTION_MAP: dict[str, str]
+_STATE_TO_DESCRIPTION_MAP: Final[dict[str, str]]
 LOGGER: Logger
 
 class Error(Exception): ...
@@ -45,12 +44,18 @@ class Future(Generic[_T]):
     def running(self) -> bool: no_effects()
     def done(self) -> bool: no_effects()
     def add_done_callback(self, fn: Callable[[Future[_T]], object]) -> None: mutation()
-    def result(self, timeout: float | None = None) -> _T: unsafe()
+    def result(self, timeout: FloatInt | None = None) -> _T: unsafe()
     def set_running_or_notify_cancel(self) -> bool: mutation()
     def set_result(self, result: _T) -> None: mutation()
-    def exception(self, timeout: float | None = None) -> BaseException | None: unsafe()
+    def exception(self, timeout: FloatInt | None = None) -> BaseException | None: unsafe()
     def set_exception(self, exception: BaseException | None) -> None: mutation()
-    def __class_getitem__(cls, item: Any, /) -> GenericAlias: no_effects()
+    def __class_getitem__(cls, item: Any, /) -> GenericAlias:
+        """
+        Represent a PEP 585 generic type
+
+        E.g. for t = list[int], t.__origin__ is list and t.__args__ is (int,).
+        """
+        no_effects()
 
 class Executor:
     def submit(self, fn: Callable[_P, _T], /, *args: _P.args, **kwargs: _P.kwargs) -> Future[_T]: unsafe()
@@ -59,13 +64,13 @@ class Executor:
             self,
             fn: Callable[..., _T],
             *iterables: Iterable[Any],
-            timeout: float | None = None,
+            timeout: FloatInt | None = None,
             chunksize: int = 1,
             buffersize: int | None = None,
         ) -> Iterator[_T]: unsafe()
     else:
         def map(
-            self, fn: Callable[..., _T], *iterables: Iterable[Any], timeout: float | None = None, chunksize: int = 1
+            self, fn: Callable[..., _T], *iterables: Iterable[Any], timeout: FloatInt | None = None, chunksize: int = 1
         ) -> Iterator[_T]: unsafe()
 
     def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None: unsafe()
@@ -74,6 +79,7 @@ class Executor:
         self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: TracebackType | None
     ) -> bool | None: unsafe()
 
+@type_check_only
 class _AsCompletedFuture(Protocol[_T_co]):
     # as_completed only mutates non-generic aspects of passed Futures and does not do any nominal
     # checks. Therefore, we can use a Protocol here to allow as_completed to act covariantly.
@@ -82,16 +88,16 @@ class _AsCompletedFuture(Protocol[_T_co]):
     _state: str
     _waiters: list[_Waiter]
     # Not used by as_completed, but needed to propagate the generic type
-    def result(self, timeout: float | None = None) -> _T_co: ...
+    def result(self, timeout: FloatInt | None = None) -> _T_co: ...
 
-def as_completed(fs: Iterable[_AsCompletedFuture[_T]], timeout: float | None = None) -> Iterator[Future[_T]]: unsafe()
+def as_completed(fs: Iterable[_AsCompletedFuture[_T]], timeout: FloatInt | None = None) -> Iterator[Future[_T]]: unsafe()
 
 class DoneAndNotDoneFutures(NamedTuple, Generic[_T]):
     done: set[Future[_T]]
     not_done: set[Future[_T]]
 
 def wait(
-    fs: Iterable[Future[_T]], timeout: float | None = None, return_when: str = "ALL_COMPLETED"
+    fs: Iterable[Future[_T]], timeout: FloatInt | None = None, return_when: str = "ALL_COMPLETED"
 ) -> DoneAndNotDoneFutures[_T]: unsafe()
 
 class _Waiter:

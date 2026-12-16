@@ -1,5 +1,4 @@
 import sys
-import types
 from _typeshed import (
     OpenBinaryMode,
     OpenBinaryModeReading,
@@ -14,7 +13,7 @@ from _typeshed import (
 from collections.abc import Callable, Generator, Iterator, Sequence
 from io import BufferedRandom, BufferedReader, BufferedWriter, FileIO, TextIOWrapper
 from os import PathLike, stat_result
-from types import GenericAlias, TracebackType
+from types import GenericAlias, ModuleType, TracebackType
 from typing import IO, Any, BinaryIO, ClassVar, Literal, TypeVar, overload
 from typing_extensions import Never, Self, deprecated
 
@@ -29,26 +28,79 @@ if sys.version_info >= (3, 13):
     __all__ += ["UnsupportedOperation"]
 
 class PurePath(PathLike[str]):
+    if sys.version_info < (3, 15):
+        if sys.version_info >= (3, 13):
+            __slots__ = (
+                "_raw_paths",
+                "_drv",
+                "_root",
+                "_tail_cached",
+                "_str",
+                "_str_normcase_cached",
+                "_parts_normcase_cached",
+                "_hash",
+            )
+        elif sys.version_info >= (3, 12):
+            __slots__ = (
+                "_raw_paths",
+                "_drv",
+                "_root",
+                "_tail_cached",
+                "_str",
+                "_str_normcase_cached",
+                "_parts_normcase_cached",
+                "_lines_cached",
+                "_hash",
+            )
+        else:
+            __slots__ = ("_drv", "_root", "_parts", "_str", "_hash", "_pparts", "_cached_cparts")
     if sys.version_info >= (3, 13):
-        parser: ClassVar[types.ModuleType]
+        parser: ClassVar[ModuleType]
         def full_match(self, pattern: StrPath, *, case_sensitive: bool | None = None) -> bool: no_effects()
 
     @property
-    def parts(self) -> tuple[str, ...]: no_effects()
+    def parts(self) -> tuple[str, ...]:
+        """
+        An object providing sequence-like access to the
+        components in the filesystem path.
+        """
+        no_effects()
     @property
-    def drive(self) -> str: no_effects()
+    def drive(self) -> str:
+        """The drive prefix (letter or UNC path), if any."""
+        no_effects()
     @property
-    def root(self) -> str: no_effects()
+    def root(self) -> str:
+        """The root of the path, if any."""
+        no_effects()
     @property
-    def anchor(self) -> str: no_effects()
+    def anchor(self) -> str:
+        """The concatenation of the drive and root, or ''."""
+        no_effects()
     @property
-    def name(self) -> str: no_effects()
+    def name(self) -> str:
+        """The final path component, if any."""
+        no_effects()
     @property
-    def suffix(self) -> str: no_effects()
+    def suffix(self) -> str:
+        """
+        The final component's last suffix, if any.
+
+        This includes the leading period. For example: '.txt'
+        """
+        no_effects()
     @property
-    def suffixes(self) -> list[str]: no_effects()
+    def suffixes(self) -> list[str]:
+        """
+        A list of the final component's suffixes, if any.
+
+        These include the leading periods. For example: ['.tar', '.gz']
+        """
+        no_effects()
     @property
-    def stem(self) -> str: no_effects()
+    def stem(self) -> str:
+        """The final path component, minus its last suffix."""
+        no_effects()
     if sys.version_info >= (3, 12):
         def __new__(cls, *args: StrPath, **kwargs: Unused) -> Self: no_effects()
         def __init__(self, *args: StrPath) -> None: no_effects()  # pyright: ignore[reportInconsistentConstructor]
@@ -57,6 +109,9 @@ class PurePath(PathLike[str]):
 
     def __hash__(self) -> int: no_effects()
     def __fspath__(self) -> str: no_effects()
+    if sys.version_info >= (3, 15):
+        def __vfspath__(self) -> str: ...
+
     def __lt__(self, other: PurePath) -> bool: no_effects()
     def __le__(self, other: PurePath) -> bool: no_effects()
     def __gt__(self, other: PurePath) -> bool: no_effects()
@@ -65,15 +120,26 @@ class PurePath(PathLike[str]):
     def __rtruediv__(self, key: StrPath) -> Self: no_effects()
     def __bytes__(self) -> bytes: no_effects()
     def as_posix(self) -> str: no_effects()
+    @deprecated("Deprecated; will be removed in Python 3.19. Use `Path.as_uri()` instead.")
     def as_uri(self) -> str: no_effects()
     def is_absolute(self) -> bool: no_effects()
-    def is_reserved(self) -> bool: no_effects()
+    if sys.version_info < (3, 15):
+        if sys.version_info >= (3, 13):
+            @deprecated(
+                "Deprecated since Python 3.13; removed in Python 3.15. "
+                "Use `os.path.isreserved()` to detect reserved paths on Windows."
+            )
+            def is_reserved(self) -> bool: no_effects()
+        else:
+            def is_reserved(self) -> bool: no_effects()
     if sys.version_info >= (3, 14):
         def is_relative_to(self, other: StrPath) -> bool: no_effects()
-    elif sys.version_info >= (3, 12):
-        def is_relative_to(self, other: StrPath, /, *_deprecated: StrPath) -> bool: no_effects()
     else:
-        def is_relative_to(self, *other: StrPath) -> bool: no_effects()
+        @overload
+        def is_relative_to(self, other: StrPath, /) -> bool: no_effects()
+        @overload
+        @deprecated("Passing additional arguments is deprecated; removed in Python 3.14.")
+        def is_relative_to(self, other: StrPath, /, *_deprecated: StrPath) -> bool: no_effects()
 
     if sys.version_info >= (3, 12):
         def match(self, path_pattern: str, *, case_sensitive: bool | None = None) -> bool: no_effects()
@@ -83,7 +149,11 @@ class PurePath(PathLike[str]):
     if sys.version_info >= (3, 14):
         def relative_to(self, other: StrPath, *, walk_up: bool = False) -> Self: no_effects()
     elif sys.version_info >= (3, 12):
-        def relative_to(self, other: StrPath, /, *_deprecated: StrPath, walk_up: bool = False) -> Self: no_effects()
+        @overload
+        def relative_to(self, other: StrPath, /, *, walk_up: bool = False) -> Self: no_effects()
+        @overload
+        @deprecated("Passing additional arguments is deprecated since Python 3.12; removed in Python 3.14.")
+        def relative_to(self, other: StrPath, /, *_deprecated: StrPath, walk_up: bool = False) -> Self: ...
     else:
         def relative_to(self, *other: StrPath) -> Self: no_effects()
 
@@ -92,19 +162,31 @@ class PurePath(PathLike[str]):
     def with_suffix(self, suffix: str) -> Self: no_effects()
     def joinpath(self, *other: StrPath) -> Self: no_effects()
     @property
-    def parents(self) -> Sequence[Self]: no_effects()
+    def parents(self) -> Sequence[Self]:
+        """A sequence of this path's logical parents."""
+        no_effects()
     @property
-    def parent(self) -> Self: no_effects()
+    def parent(self) -> Self:
+        """The logical parent of the path."""
+        no_effects()
     if sys.version_info < (3, 11):
         def __class_getitem__(cls, type: Any) -> GenericAlias: no_effects()
 
     if sys.version_info >= (3, 12):
         def with_segments(self, *args: StrPath) -> Self: no_effects()
 
-class PurePosixPath(PurePath): ...
-class PureWindowsPath(PurePath): ...
+class PurePosixPath(PurePath):
+    __slots__ = ()
+
+class PureWindowsPath(PurePath):
+    __slots__ = ()
 
 class Path(PurePath):
+    if sys.version_info >= (3, 14):
+        __slots__ = ("_info",)
+    else:
+        __slots__ = ()
+
     if sys.version_info >= (3, 12):
         def __new__(cls, *args: StrPath, **kwargs: Unused) -> Self: no_effects()  # pyright: ignore[reportInconsistentConstructor]
     else:
@@ -112,12 +194,8 @@ class Path(PurePath):
 
     @classmethod
     def cwd(cls) -> Self: no_effects()
-    if sys.version_info >= (3, 10):
-        def stat(self, *, follow_symlinks: bool = True) -> stat_result: no_effects()
-        def chmod(self, mode: int, *, follow_symlinks: bool = True) -> None: unsafe()
-    else:
-        def stat(self) -> stat_result: no_effects()
-        def chmod(self, mode: int) -> None: unsafe()
+    def stat(self, *, follow_symlinks: bool = True) -> stat_result: no_effects()
+    def chmod(self, mode: int, *, follow_symlinks: bool = True) -> None: unsafe()
 
     if sys.version_info >= (3, 13):
         @classmethod
@@ -138,11 +216,11 @@ class Path(PurePath):
             self, pattern: str, *, case_sensitive: bool | None = None, recurse_symlinks: bool = False
         ) -> Iterator[Self]: no_effects()
     elif sys.version_info >= (3, 12):
-        def glob(self, pattern: str, *, case_sensitive: bool | None = None) -> Generator[Self, None, None]: no_effects()
-        def rglob(self, pattern: str, *, case_sensitive: bool | None = None) -> Generator[Self, None, None]: no_effects()
+        def glob(self, pattern: str, *, case_sensitive: bool | None = None) -> Generator[Self]: no_effects()
+        def rglob(self, pattern: str, *, case_sensitive: bool | None = None) -> Generator[Self]: no_effects()
     else:
-        def glob(self, pattern: str) -> Generator[Self, None, None]: no_effects()
-        def rglob(self, pattern: str) -> Generator[Self, None, None]: no_effects()
+        def glob(self, pattern: str) -> Generator[Self]: no_effects()
+        def rglob(self, pattern: str) -> Generator[Self]: no_effects()
 
     if sys.version_info >= (3, 12):
         def exists(self, *, follow_symlinks: bool = True) -> bool: no_effects()
@@ -157,27 +235,35 @@ class Path(PurePath):
     if sys.version_info >= (3, 12):
         def is_junction(self) -> bool: no_effects()
 
-    def iterdir(self) -> Generator[Self, None, None]: no_effects()
+    def iterdir(self) -> Generator[Self]: no_effects()
     def lchmod(self, mode: int) -> None: unsafe()
     def lstat(self) -> stat_result: no_effects()
-    def mkdir(self, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None: unsafe()
+    if sys.version_info >= (3, 15):
+        def mkdir(
+            self, mode: int = 0o777, parents: bool = False, exist_ok: bool = False, *, parent_mode: int | None = None
+        ) -> None: unsafe()
+    else:
+        def mkdir(self, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None: unsafe()
 
     if sys.version_info >= (3, 14):
-
         @property
         def info(self) -> PathInfo: no_effects()
+
         @overload
         def move_into(self, target_dir: _PathT) -> _PathT: unsafe()  # type: ignore[overload-overlap]
         @overload
         def move_into(self, target_dir: StrPath) -> Self: ...  # type: ignore[overload-overlap]
+
         @overload
         def move(self, target: _PathT) -> _PathT: unsafe()  # type: ignore[overload-overlap]
         @overload
         def move(self, target: StrPath) -> Self: ...  # type: ignore[overload-overlap]
+
         @overload
         def copy_into(self, target_dir: _PathT, *, follow_symlinks: bool = True, preserve_metadata: bool = False) -> _PathT: unsafe()  # type: ignore[overload-overlap]
         @overload
         def copy_into(self, target_dir: StrPath, *, follow_symlinks: bool = True, preserve_metadata: bool = False) -> Self: ...  # type: ignore[overload-overlap]
+
         @overload
         def copy(self, target: _PathT, *, follow_symlinks: bool = True, preserve_metadata: bool = False) -> _PathT: unsafe()  # type: ignore[overload-overlap]
         @overload
@@ -239,9 +325,13 @@ class Path(PurePath):
         self, mode: str, buffering: int = -1, encoding: str | None = None, errors: str | None = None, newline: str | None = None
     ) -> IO[Any]: ...
 
-    # These methods do "exist" on Windows on <3.13, but they always raise NotImplementedError.
+    # These methods do "exist" on Windows, but they always raise NotImplementedError.
     if sys.platform == "win32":
-        if sys.version_info < (3, 13):
+        if sys.version_info >= (3, 13):
+            # raises UnsupportedOperation:
+            def owner(self: Never, *, follow_symlinks: bool = True) -> str: no_effects()  # type: ignore[misc]
+            def group(self: Never, *, follow_symlinks: bool = True) -> str: no_effects()  # type: ignore[misc]
+        else:
             def owner(self: Never) -> str: no_effects()  # type: ignore[misc]
             def group(self: Never) -> str: no_effects()  # type: ignore[misc]
     else:
@@ -260,20 +350,12 @@ class Path(PurePath):
         def is_mount(self) -> bool: no_effects()
 
     def readlink(self) -> Self: no_effects()
-
-    if sys.version_info >= (3, 10):
-        def rename(self, target: StrPath) -> Self: unsafe()
-        def replace(self, target: StrPath) -> Self: unsafe()
-    else:
-        def rename(self, target: str | PurePath) -> Self: unsafe()
-        def replace(self, target: str | PurePath) -> Self: unsafe()
-
+    def rename(self, target: StrPath) -> Self: unsafe()
+    def replace(self, target: StrPath) -> Self: unsafe()
     def resolve(self, strict: bool = False) -> Self: no_effects()
     def rmdir(self) -> None: unsafe()
     def symlink_to(self, target: StrOrBytesPath, target_is_directory: bool = False) -> None: unsafe()
-    if sys.version_info >= (3, 10):
-        def hardlink_to(self, target: StrOrBytesPath) -> None: unsafe()
-
+    def hardlink_to(self, target: StrOrBytesPath) -> None: unsafe()
     def touch(self, mode: int = 0o666, exist_ok: bool = True) -> None: unsafe()
     def unlink(self, missing_ok: bool = False) -> None: unsafe()
     @classmethod
@@ -283,25 +365,24 @@ class Path(PurePath):
     def read_bytes(self) -> bytes: no_effects()
     def samefile(self, other_path: StrPath) -> bool: no_effects()
     def write_bytes(self, data: ReadableBuffer) -> int: unsafe()
-    if sys.version_info >= (3, 10):
-        def write_text(
-            self, data: str, encoding: str | None = None, errors: str | None = None, newline: str | None = None
-        ) -> int: unsafe()
-    else:
-        def write_text(self, data: str, encoding: str | None = None, errors: str | None = None) -> int: unsafe()
+    def write_text(
+        self, data: str, encoding: str | None = None, errors: str | None = None, newline: str | None = None
+    ) -> int: unsafe()
     if sys.version_info < (3, 12):
-        if sys.version_info >= (3, 10):
-            @deprecated("Deprecated as of Python 3.10 and removed in Python 3.12. Use hardlink_to() instead.")
-            def link_to(self, target: StrOrBytesPath) -> None: unsafe()
-        else:
-            def link_to(self, target: StrOrBytesPath) -> None: unsafe()
+        @deprecated("Deprecated since Python 3.10; removed in Python 3.12. Use `hardlink_to()` instead.")
+        def link_to(self, target: StrOrBytesPath) -> None: unsafe()
     if sys.version_info >= (3, 12):
         def walk(
-            self, top_down: bool = ..., on_error: Callable[[OSError], object] | None = ..., follow_symlinks: bool = ...
+            self, top_down: bool = True, on_error: Callable[[OSError], object] | None = None, follow_symlinks: bool = False
         ) -> Iterator[tuple[Self, list[str], list[str]]]: no_effects()
 
-class PosixPath(Path, PurePosixPath): ...
-class WindowsPath(Path, PureWindowsPath): ...
+    def as_uri(self) -> str: ...
+
+class PosixPath(Path, PurePosixPath):
+    __slots__ = ()
+
+class WindowsPath(Path, PureWindowsPath):
+    __slots__ = ()
 
 if sys.version_info >= (3, 13):
     class UnsupportedOperation(NotImplementedError): ...

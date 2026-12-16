@@ -2,8 +2,8 @@ import _typeshed
 import sys
 from _typeshed import SupportsWrite
 from collections.abc import Callable
-from typing import Any, Literal, TypeVar
-from typing_extensions import Concatenate, ParamSpec, deprecated
+from typing import Any, Concatenate, Literal, ParamSpec, TypeVar
+from typing_extensions import deprecated
 
 _T = TypeVar("_T")
 _R_co = TypeVar("_R_co", covariant=True)
@@ -22,14 +22,12 @@ class ABCMeta(type):
             mcls: type[_typeshed.Self], name: str, bases: tuple[type, ...], namespace: dict[str, Any], **kwargs: Any
         ) -> _typeshed.Self: ...
 
-    def __instancecheck__(cls: ABCMeta, instance: Any) -> bool: ...
-    def __subclasscheck__(cls: ABCMeta, subclass: type) -> bool: ...
+    def __instancecheck__(cls: ABCMeta, instance: Any, /) -> bool: ...
+    def __subclasscheck__(cls: ABCMeta, subclass: type, /) -> bool: ...
     def _dump_registry(cls: ABCMeta, file: SupportsWrite[str] | None = None) -> None: ...
-    def register(cls: ABCMeta, subclass: type[_T]) -> type[_T]: 
-        mutation()
+    def register(cls: ABCMeta, subclass: type[_T]) -> type[_T]: mutation()
 
-def abstractmethod(funcobj: _FuncT) -> _FuncT: 
-    no_effects()
+def abstractmethod(funcobj: _FuncT) -> _FuncT: no_effects()
 
 @deprecated("Deprecated since Python 3.3. Use `@classmethod` stacked on top of `@abstractmethod` instead.")
 class abstractclassmethod(classmethod[_T, _P, _R_co]):
@@ -48,7 +46,13 @@ class abstractproperty(property):
 class ABC(metaclass=ABCMeta):
     __slots__ = ()
 
-def get_cache_token() -> object: ...
+def get_cache_token() -> object:
+    """
+    Returns the current ABC cache token.
 
-if sys.version_info >= (3, 10):
-    def update_abstractmethods(cls: type[_T]) -> type[_T]: ...
+    The token is an opaque object (supporting equality testing) identifying the
+    current version of the ABC cache for virtual subclasses. The token changes
+    with every call to register() on any ABC.
+    """
+    ...
+def update_abstractmethods(cls: type[_T]) -> type[_T]: ...

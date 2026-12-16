@@ -17,6 +17,7 @@ __all__ = [
     "Field",
     "FrozenInstanceError",
     "InitVar",
+    "KW_ONLY",
     "MISSING",
     "fields",
     "asdict",
@@ -25,9 +26,6 @@ __all__ = [
     "replace",
     "is_dataclass",
 ]
-
-if sys.version_info >= (3, 10):
-    __all__ += ["KW_ONLY"]
 
 _DataclassT = TypeVar("_DataclassT", bound=DataclassInstance)
 
@@ -60,13 +58,13 @@ class _MISSING_TYPE(enum.Enum):
 
 MISSING: Final = _MISSING_TYPE.MISSING
 
-if sys.version_info >= (3, 10):
-    class KW_ONLY: ...
+class KW_ONLY: ...
 
 @overload
 def asdict(obj: DataclassInstance) -> dict[str, Any]: ...
 @overload
 def asdict(obj: DataclassInstance, *, dict_factory: Callable[[list[tuple[str, Any]]], _T]) -> _T: ...
+
 @overload
 def astuple(obj: DataclassInstance) -> tuple[Any, ...]: ...
 @overload
@@ -88,9 +86,7 @@ if sys.version_info >= (3, 11):
         kw_only: bool = False,
         slots: bool = False,
         weakref_slot: bool = False,
-    ) -> type[_T]: 
-        no_effects()
-
+    ) -> type[_T]: no_effects()
     @overload
     def dataclass(
         cls: None = None,
@@ -106,44 +102,7 @@ if sys.version_info >= (3, 11):
         kw_only: bool = False,
         slots: bool = False,
         weakref_slot: bool = False,
-    ) -> Callable[[type[_T]], type[_T]]:
-        no_effects()
-
-elif sys.version_info >= (3, 10):
-    @overload
-    def dataclass(
-        cls: type[_T],
-        /,
-        *,
-        init: bool = True,
-        repr: bool = True,
-        eq: bool = True,
-        order: bool = False,
-        unsafe_hash: bool = False,
-        frozen: bool = False,
-        match_args: bool = True,
-        kw_only: bool = False,
-        slots: bool = False,
-    ) -> type[_T]: 
-        no_effects()
-
-    @overload
-    def dataclass(
-        cls: None = None,
-        /,
-        *,
-        init: bool = True,
-        repr: bool = True,
-        eq: bool = True,
-        order: bool = False,
-        unsafe_hash: bool = False,
-        frozen: bool = False,
-        match_args: bool = True,
-        kw_only: bool = False,
-        slots: bool = False,
-    ) -> Callable[[type[_T]], type[_T]]: 
-        no_effects()
-
+    ) -> Callable[[type[_T]], type[_T]]: no_effects()
 else:
     @overload
     def dataclass(
@@ -156,9 +115,10 @@ else:
         order: bool = False,
         unsafe_hash: bool = False,
         frozen: bool = False,
-    ) -> type[_T]: 
-        no_effects()
-
+        match_args: bool = True,
+        kw_only: bool = False,
+        slots: bool = False,
+    ) -> type[_T]: no_effects()
     @overload
     def dataclass(
         cls: None = None,
@@ -170,8 +130,10 @@ else:
         order: bool = False,
         unsafe_hash: bool = False,
         frozen: bool = False,
-    ) -> Callable[[type[_T]], type[_T]]:
-        no_effects()
+        match_args: bool = True,
+        kw_only: bool = False,
+        slots: bool = False,
+    ) -> Callable[[type[_T]], type[_T]]: ...
 
 # See https://github.com/python/mypy/issues/10750
 @type_check_only
@@ -194,7 +156,7 @@ class Field(Generic[_T]):
             "doc",
             "_field_type",
         )
-    elif sys.version_info >= (3, 10):
+    else:
         __slots__ = (
             "name",
             "type",
@@ -208,8 +170,6 @@ class Field(Generic[_T]):
             "kw_only",
             "_field_type",
         )
-    else:
-        __slots__ = ("name", "type", "default", "default_factory", "repr", "hash", "init", "compare", "metadata", "_field_type")
     name: str
     type: Type[_T] | str | Any
     default: _T | Literal[_MISSING_TYPE.MISSING]
@@ -223,8 +183,7 @@ class Field(Generic[_T]):
     if sys.version_info >= (3, 14):
         doc: str | None
 
-    if sys.version_info >= (3, 10):
-        kw_only: bool | Literal[_MISSING_TYPE.MISSING]
+    kw_only: bool | Literal[_MISSING_TYPE.MISSING]
 
     if sys.version_info >= (3, 14):
         def __init__(
@@ -239,7 +198,7 @@ class Field(Generic[_T]):
             kw_only: bool,
             doc: str | None,
         ) -> None: ...
-    elif sys.version_info >= (3, 10):
+    else:
         def __init__(
             self,
             default: _T,
@@ -251,20 +210,15 @@ class Field(Generic[_T]):
             metadata: Mapping[Any, Any],
             kw_only: bool,
         ) -> None: ...
-    else:
-        def __init__(
-            self,
-            default: _T,
-            default_factory: Callable[[], _T],
-            init: bool,
-            repr: bool,
-            hash: bool | None,
-            compare: bool,
-            metadata: Mapping[Any, Any],
-        ) -> None: ...
 
     def __set_name__(self, owner: Type[Any], name: str) -> None: ...
-    def __class_getitem__(cls, item: Any, /) -> GenericAlias: ...
+    def __class_getitem__(cls, item: Any, /) -> GenericAlias:
+        """
+        Represent a PEP 585 generic type
+
+        E.g. for t = list[int], t.__origin__ is list and t.__args__ is (int,).
+        """
+        ...
 
 # NOTE: Actual return type is 'Field[_T]', but we want to help type checkers
 # to understand the magic that happens at runtime.
@@ -281,9 +235,7 @@ if sys.version_info >= (3, 14):
         metadata: Mapping[Any, Any] | None = None,
         kw_only: bool | Literal[_MISSING_TYPE.MISSING] = ...,
         doc: str | None = None,
-    ) -> _T: 
-        no_effects()
-
+    ) -> _T: no_effects()
     @overload
     def field(
         *,
@@ -296,9 +248,7 @@ if sys.version_info >= (3, 14):
         metadata: Mapping[Any, Any] | None = None,
         kw_only: bool | Literal[_MISSING_TYPE.MISSING] = ...,
         doc: str | None = None,
-    ) -> _T: 
-        no_effects()
-
+    ) -> _T: no_effects()
     @overload
     def field(
         *,
@@ -311,52 +261,7 @@ if sys.version_info >= (3, 14):
         metadata: Mapping[Any, Any] | None = None,
         kw_only: bool | Literal[_MISSING_TYPE.MISSING] = ...,
         doc: str | None = None,
-    ) -> Any: 
-        no_effects()
-
-elif sys.version_info >= (3, 10):
-    @overload  # `default` and `default_factory` are optional and mutually exclusive.
-    def field(
-        *,
-        default: _T,
-        default_factory: Literal[_MISSING_TYPE.MISSING] = ...,
-        init: bool = True,
-        repr: bool = True,
-        hash: bool | None = None,
-        compare: bool = True,
-        metadata: Mapping[Any, Any] | None = None,
-        kw_only: bool | Literal[_MISSING_TYPE.MISSING] = ...,
-    ) -> _T: 
-        no_effects()
-        
-    @overload
-    def field(
-        *,
-        default: Literal[_MISSING_TYPE.MISSING] = ...,
-        default_factory: Callable[[], _T],
-        init: bool = True,
-        repr: bool = True,
-        hash: bool | None = None,
-        compare: bool = True,
-        metadata: Mapping[Any, Any] | None = None,
-        kw_only: bool | Literal[_MISSING_TYPE.MISSING] = ...,
-    ) -> _T: 
-        no_effects()
-
-    @overload
-    def field(
-        *,
-        default: Literal[_MISSING_TYPE.MISSING] = ...,
-        default_factory: Literal[_MISSING_TYPE.MISSING] = ...,
-        init: bool = True,
-        repr: bool = True,
-        hash: bool | None = None,
-        compare: bool = True,
-        metadata: Mapping[Any, Any] | None = None,
-        kw_only: bool | Literal[_MISSING_TYPE.MISSING] = ...,
-    ) -> Any:
-        no_effects()
-
+    ) -> Any: no_effects()
 else:
     @overload  # `default` and `default_factory` are optional and mutually exclusive.
     def field(
@@ -368,9 +273,8 @@ else:
         hash: bool | None = None,
         compare: bool = True,
         metadata: Mapping[Any, Any] | None = None,
-    ) -> _T:
-        no_effects()
-
+        kw_only: bool | Literal[_MISSING_TYPE.MISSING] = ...,
+    ) -> _T: no_effects()
     @overload
     def field(
         *,
@@ -381,9 +285,8 @@ else:
         hash: bool | None = None,
         compare: bool = True,
         metadata: Mapping[Any, Any] | None = None,
-    ) -> _T:
-        no_effects()
-
+        kw_only: bool | Literal[_MISSING_TYPE.MISSING] = ...,
+    ) -> _T: ...
     @overload
     def field(
         *,
@@ -394,16 +297,14 @@ else:
         hash: bool | None = None,
         compare: bool = True,
         metadata: Mapping[Any, Any] | None = None,
-    ) -> Any:
-        no_effects()
+        kw_only: bool | Literal[_MISSING_TYPE.MISSING] = ...,
+    ) -> Any: ...
 
-def fields(class_or_instance: DataclassInstance | type[DataclassInstance]) -> tuple[Field[Any], ...]:
-    no_effects()
+def fields(class_or_instance: DataclassInstance | type[DataclassInstance]) -> tuple[Field[Any], ...]: no_effects()
 
 # HACK: `obj: Never` typing matches if object argument is using `Any` type.
 @overload
-def is_dataclass(obj: Never) -> TypeIs[DataclassInstance | type[DataclassInstance]]:  # type: ignore[narrowed-type-not-subtype]  # pyright: ignore[reportGeneralTypeIssues]
-    no_effects()
+def is_dataclass(obj: Never) -> TypeIs[DataclassInstance | type[DataclassInstance]]: no_effects()  # type: ignore[narrowed-type-not-subtype]  # pyright: ignore[reportGeneralTypeIssues]  # ty:ignore[disjoint-type-is-narrowing]  # pyrefly: ignore [bad-function-definition]
 @overload
 def is_dataclass(obj: type) -> TypeIs[type[DataclassInstance]]: ...
 @overload
@@ -413,12 +314,17 @@ class FrozenInstanceError(AttributeError): ...
 
 class InitVar(Generic[_T]):
     __slots__ = ("type",)
-    type: Type[_T]
+    type: Type[_T]  # ty:ignore[unbound-type-variable]
     def __init__(self, type: Type[_T]) -> None: ...
+
     @overload
-    def __class_getitem__(cls, type: Type[_T]) -> InitVar[_T]: ...  # pyright: ignore[reportInvalidTypeForm]
+    def __class_getitem__(
+        cls, type: Type[_T]
+    ) -> InitVar[_T]: ...  # pyright: ignore[reportInvalidTypeForm]  # ty:ignore[invalid-type-form]
     @overload
-    def __class_getitem__(cls, type: Any) -> InitVar[Any]: ...  # pyright: ignore[reportInvalidTypeForm]
+    def __class_getitem__(
+        cls, type: Any
+    ) -> InitVar[Any]: ...  # pyright: ignore[reportInvalidTypeForm]  # ty:ignore[invalid-type-form]
 
 if sys.version_info >= (3, 14):
     def make_dataclass(
@@ -480,7 +386,7 @@ elif sys.version_info >= (3, 11):
         weakref_slot: bool = False,
     ) -> type: ...
 
-elif sys.version_info >= (3, 10):
+else:
     def make_dataclass(
         cls_name: str,
         fields: Iterable[str | tuple[str, Any] | tuple[str, Any, Any]],
@@ -496,21 +402,6 @@ elif sys.version_info >= (3, 10):
         match_args: bool = True,
         kw_only: bool = False,
         slots: bool = False,
-    ) -> type: ...
-
-else:
-    def make_dataclass(
-        cls_name: str,
-        fields: Iterable[str | tuple[str, Any] | tuple[str, Any, Any]],
-        *,
-        bases: tuple[type, ...] = (),
-        namespace: dict[str, Any] | None = None,
-        init: bool = True,
-        repr: bool = True,
-        eq: bool = True,
-        order: bool = False,
-        unsafe_hash: bool = False,
-        frozen: bool = False,
     ) -> type: ...
 
 def replace(obj: _DataclassT, /, **changes: Any) -> _DataclassT: ...

@@ -20,6 +20,9 @@ from genericpath import (
     samestat as samestat,
 )
 
+if sys.version_info >= (3, 15):
+    from genericpath import ALL_BUT_LAST as ALL_BUT_LAST
+
 if sys.version_info >= (3, 13):
     from genericpath import isdevdrive as isdevdrive
 from os import PathLike
@@ -67,6 +70,8 @@ __all__ = [
     "commonpath",
 ]
 __all__ += ["ALLOW_MISSING"]
+if sys.version_info >= (3, 15):
+    __all__ += ["ALL_BUT_LAST"]
 if sys.version_info >= (3, 12):
     __all__ += ["isjunction", "splitroot"]
 if sys.version_info >= (3, 13):
@@ -88,26 +93,49 @@ devnull: LiteralString
 def abspath(path: PathLike[AnyStr]) -> AnyStr: no_effects()
 @overload
 def abspath(path: AnyStr) -> AnyStr: ...
-@overload
-def basename(p: PathLike[AnyStr]) -> AnyStr: no_effects()
-@overload
-def basename(p: AnyOrLiteralStr) -> AnyOrLiteralStr: ...
-@overload
-def dirname(p: PathLike[AnyStr]) -> AnyStr: no_effects()
-@overload
-def dirname(p: AnyOrLiteralStr) -> AnyOrLiteralStr: ...
+
+if sys.version_info >= (3, 15):
+    @overload
+    def basename(p: PathLike[AnyStr], /) -> AnyStr: no_effects()
+    @overload
+    def basename(p: AnyOrLiteralStr, /) -> AnyOrLiteralStr: ...
+
+    @overload
+    def dirname(p: PathLike[AnyStr], /) -> AnyStr: no_effects()
+    @overload
+    def dirname(p: AnyOrLiteralStr, /) -> AnyOrLiteralStr: ...
+else:
+    @overload
+    def basename(p: PathLike[AnyStr]) -> AnyStr: no_effects()
+    @overload
+    def basename(p: AnyOrLiteralStr) -> AnyOrLiteralStr: ...
+
+    @overload
+    def dirname(p: PathLike[AnyStr]) -> AnyStr: no_effects()
+    @overload
+    def dirname(p: AnyOrLiteralStr) -> AnyOrLiteralStr: ...
+
 @overload
 def expanduser(path: PathLike[AnyStr]) -> AnyStr: no_effects()
 @overload
 def expanduser(path: AnyStr) -> AnyStr: ...
+
 @overload
 def expandvars(path: PathLike[AnyStr]) -> AnyStr: no_effects()
 @overload
 def expandvars(path: AnyStr) -> AnyStr: ...
-@overload
-def normcase(s: PathLike[AnyStr]) -> AnyStr: no_effects()
-@overload
-def normcase(s: AnyOrLiteralStr) -> AnyOrLiteralStr: ...
+
+if sys.version_info >= (3, 15):
+    @overload
+    def normcase(s: PathLike[AnyStr], /) -> AnyStr: no_effects()
+    @overload
+    def normcase(s: AnyOrLiteralStr, /) -> AnyOrLiteralStr: ...
+else:
+    @overload
+    def normcase(s: PathLike[AnyStr]) -> AnyStr: no_effects()
+    @overload
+    def normcase(s: AnyOrLiteralStr) -> AnyOrLiteralStr: ...
+
 @overload
 def normpath(path: PathLike[AnyStr]) -> AnyStr:
     """Normalize path, eliminating double slashes, etc."""
@@ -116,6 +144,7 @@ def normpath(path: PathLike[AnyStr]) -> AnyStr:
 def normpath(path: AnyOrLiteralStr) -> AnyOrLiteralStr:
     """Normalize path, eliminating double slashes, etc."""
     ...
+
 @overload
 def commonpath(paths: Iterable[LiteralString]) -> LiteralString: no_effects()
 @overload
@@ -123,7 +152,7 @@ def commonpath(paths: Iterable[StrPath]) -> str: ...
 @overload
 def commonpath(paths: Iterable[BytesPath]) -> bytes: ...
 
-# First parameter is not actually pos-only,
+# First parameter is not actually pos-only before Python 3.15,
 # but must be defined as pos-only in the stub or cross-platform code doesn't type-check,
 # as the parameter name is different in ntpath.join()
 @overload
@@ -132,36 +161,77 @@ def join(a: LiteralString, /, *paths: LiteralString) -> LiteralString: no_effect
 def join(a: StrPath, /, *paths: StrPath) -> str: ...
 @overload
 def join(a: BytesPath, /, *paths: BytesPath) -> bytes: ...
-@overload
-def realpath(filename: PathLike[AnyStr], *, strict: bool | _AllowMissingType = False) -> AnyStr: no_effects()
-@overload
-def realpath(filename: AnyStr, *, strict: bool | _AllowMissingType = False) -> AnyStr: ...
+
+if sys.version_info >= (3, 15):
+    @overload
+    def realpath(filename: PathLike[AnyStr], /, *, strict: bool | _AllowMissingType = False) -> AnyStr: no_effects()
+    @overload
+    def realpath(filename: AnyStr, /, *, strict: bool | _AllowMissingType = False) -> AnyStr: ...
+else:
+    @overload
+    def realpath(filename: PathLike[AnyStr], *, strict: bool | _AllowMissingType = False) -> AnyStr: no_effects()
+    @overload
+    def realpath(filename: AnyStr, *, strict: bool | _AllowMissingType = False) -> AnyStr: ...
+
 @overload
 def relpath(path: LiteralString, start: LiteralString | None = None) -> LiteralString: no_effects()
 @overload
 def relpath(path: BytesPath, start: BytesPath | None = None) -> bytes: ...
 @overload
 def relpath(path: StrPath, start: StrPath | None = None) -> str: ...
-@overload
-def split(p: PathLike[AnyStr]) -> tuple[AnyStr, AnyStr]: no_effects()
-@overload
-def split(p: AnyOrLiteralStr) -> tuple[AnyOrLiteralStr, AnyOrLiteralStr]: ...
-@overload
-def splitdrive(p: PathLike[AnyStr]) -> tuple[AnyStr, AnyStr]: no_effects()
-@overload
-def splitdrive(p: AnyOrLiteralStr) -> tuple[AnyOrLiteralStr, AnyOrLiteralStr]: ...
-@overload
-def splitext(p: PathLike[AnyStr]) -> tuple[AnyStr, AnyStr]: no_effects()
-@overload
-def splitext(p: AnyOrLiteralStr) -> tuple[AnyOrLiteralStr, AnyOrLiteralStr]: ...
-def isabs(s: StrOrBytesPath) -> bool: no_effects()
+
+if sys.version_info >= (3, 15):
+    @overload
+    def split(p: PathLike[AnyStr], /) -> tuple[AnyStr, AnyStr]: no_effects()
+    @overload
+    def split(p: AnyOrLiteralStr, /) -> tuple[AnyOrLiteralStr, AnyOrLiteralStr]: ...
+
+    @overload
+    def splitdrive(p: PathLike[AnyStr], /) -> tuple[AnyStr, AnyStr]: no_effects()
+    @overload
+    def splitdrive(p: AnyOrLiteralStr, /) -> tuple[AnyOrLiteralStr, AnyOrLiteralStr]: ...
+else:
+    @overload
+    def split(p: PathLike[AnyStr]) -> tuple[AnyStr, AnyStr]: no_effects()
+    @overload
+    def split(p: AnyOrLiteralStr) -> tuple[AnyOrLiteralStr, AnyOrLiteralStr]: ...
+
+    @overload
+    def splitdrive(p: PathLike[AnyStr]) -> tuple[AnyStr, AnyStr]: no_effects()
+    @overload
+    def splitdrive(p: AnyOrLiteralStr) -> tuple[AnyOrLiteralStr, AnyOrLiteralStr]: ...
+
+if sys.version_info >= (3, 15):
+    @overload
+    def splitext(p: PathLike[AnyStr], /) -> tuple[AnyStr, AnyStr]: no_effects()
+    @overload
+    def splitext(p: AnyOrLiteralStr, /) -> tuple[AnyOrLiteralStr, AnyOrLiteralStr]: ...
+else:
+    @overload
+    def splitext(p: PathLike[AnyStr]) -> tuple[AnyStr, AnyStr]: no_effects()
+    @overload
+    def splitext(p: AnyOrLiteralStr) -> tuple[AnyOrLiteralStr, AnyOrLiteralStr]: ...
+
+if sys.version_info >= (3, 15):
+    def isabs(s: StrOrBytesPath, /) -> bool: no_effects()
+
+else:
+    def isabs(s: StrOrBytesPath) -> bool: no_effects()
+
 def islink(path: FileDescriptorOrPath) -> bool: no_effects()
 def ismount(path: FileDescriptorOrPath) -> bool: no_effects()
 def lexists(path: FileDescriptorOrPath) -> bool: no_effects()
 
 if sys.version_info >= (3, 12):
     def isjunction(path: StrOrBytesPath) -> bool: no_effects()
-    @overload
-    def splitroot(p: AnyOrLiteralStr) -> tuple[AnyOrLiteralStr, AnyOrLiteralStr, AnyOrLiteralStr]: no_effects()
-    @overload
-    def splitroot(p: PathLike[AnyStr]) -> tuple[AnyStr, AnyStr, AnyStr]: no_effects()
+
+    if sys.version_info >= (3, 15):
+        @overload
+        def splitroot(path: AnyOrLiteralStr, /) -> tuple[AnyOrLiteralStr, AnyOrLiteralStr, AnyOrLiteralStr]: no_effects()
+        @overload
+        def splitroot(path: PathLike[AnyStr], /) -> tuple[AnyStr, AnyStr, AnyStr]: ...
+    else:
+        @overload
+        def splitroot(p: AnyOrLiteralStr) -> tuple[AnyOrLiteralStr, AnyOrLiteralStr, AnyOrLiteralStr]: no_effects()
+        @overload
+        def splitroot(p: PathLike[AnyStr]) -> tuple[AnyStr, AnyStr, AnyStr]: ...

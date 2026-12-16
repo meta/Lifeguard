@@ -1,6 +1,6 @@
 import sys
 from typing import NamedTuple, type_check_only
-from typing_extensions import Self
+from typing_extensions import Self, deprecated, disjoint_base
 
 def libc_ver(executable: str | None = None, lib: str = "", version: str = "", chunksize: int = 16384) -> tuple[str, str]: no_effects()
 def win32_ver(release: str = "", version: str = "", csd: str = "", ptype: str = "") -> tuple[str, str, str, str]: no_effects()
@@ -9,9 +9,16 @@ def win32_is_iot() -> bool: no_effects()
 def mac_ver(
     release: str = "", versioninfo: tuple[str, str, str] = ("", "", ""), machine: str = ""
 ) -> tuple[str, tuple[str, str, str], str]: no_effects()
-def java_ver(
-    release: str = "", vendor: str = "", vminfo: tuple[str, str, str] = ("", "", ""), osinfo: tuple[str, str, str] = ("", "", "")
-) -> tuple[str, str, tuple[str, str, str], tuple[str, str, str]]: no_effects()
+
+if sys.version_info < (3, 15):
+    @deprecated("Deprecated; removed in Python 3.15.")
+    def java_ver(
+        release: str = "",
+        vendor: str = "",
+        vminfo: tuple[str, str, str] = ("", "", ""),
+        osinfo: tuple[str, str, str] = ("", "", ""),
+    ) -> tuple[str, str, tuple[str, str, str], tuple[str, str, str]]: no_effects()
+
 def system_alias(system: str, release: str, version: str) -> tuple[str, str, str]: no_effects()
 def architecture(executable: str = sys.executable, bits: str = "", linkage: str = "") -> tuple[str, str]: no_effects()
 
@@ -31,13 +38,23 @@ class _uname_result_base(NamedTuple):
 
 # uname_result emulates a 6-field named tuple, but the processor field
 # is lazily evaluated rather than being passed in to the constructor.
-class uname_result(_uname_result_base):
-    if sys.version_info >= (3, 10):
+if sys.version_info >= (3, 12):
+    class uname_result(_uname_result_base):
         __match_args__ = ("system", "node", "release", "version", "machine")  # pyright: ignore[reportAssignmentType]
 
-    def __new__(_cls, system: str, node: str, release: str, version: str, machine: str) -> Self: ...
-    @property
-    def processor(self) -> str: ...
+        def __new__(_cls, system: str, node: str, release: str, version: str, machine: str) -> Self:
+            """Create new instance of uname_result_base(system, node, release, version, machine)"""
+            ...
+        @property
+        def processor(self) -> str: ...  # ty:ignore[invalid-named-tuple-override]
+
+else:
+    @disjoint_base
+    class uname_result(_uname_result_base):
+        __match_args__ = ("system", "node", "release", "version", "machine")  # pyright: ignore[reportAssignmentType]
+        def __new__(_cls, system: str, node: str, release: str, version: str, machine: str) -> Self: ...
+        @property
+        def processor(self) -> str: ...  # ty:ignore[invalid-named-tuple-override]
 
 def uname() -> uname_result: no_effects()
 def system() -> str: no_effects()
@@ -53,10 +70,8 @@ def python_branch() -> str: no_effects()
 def python_revision() -> str: no_effects()
 def python_build() -> tuple[str, str]: no_effects()
 def python_compiler() -> str: no_effects()
-def platform(aliased: bool = ..., terse: bool = ...) -> str: no_effects()
-
-if sys.version_info >= (3, 10):
-    def freedesktop_os_release() -> dict[str, str]: ...
+def platform(aliased: bool = False, terse: bool = False) -> str: no_effects()
+def freedesktop_os_release() -> dict[str, str]: ...
 
 if sys.version_info >= (3, 13):
     class AndroidVer(NamedTuple):

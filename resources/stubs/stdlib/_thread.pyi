@@ -5,12 +5,12 @@ The 'threading' module provides a more convenient interface.
 
 import signal
 import sys
-from _typeshed import structseq
+from _typeshed import FloatInt, structseq
 from collections.abc import Callable
 from threading import Thread
 from types import TracebackType
-from typing import Any, Final, NoReturn, final, overload
-from typing_extensions import TypeVarTuple, Unpack, disjoint_base
+from typing import Any, Final, final, overload
+from typing_extensions import Never, TypeVarTuple, Unpack, deprecated, disjoint_base
 
 _Ts = TypeVarTuple("_Ts")
 
@@ -29,9 +29,10 @@ def _count() -> int:
     In most applications `threading.enumerate()` should be used instead.
     """
     no_effects()
+
 @final
 class RLock:
-    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+    def acquire(self, blocking: bool = True, timeout: float | int = -1) -> bool:
         """
         acquire(blocking=True) -> bool
 
@@ -64,7 +65,9 @@ class RLock:
         """
         unsafe()
     __enter__ = acquire
-    def __exit__(self, t: type[BaseException] | None, v: BaseException | None, tb: TracebackType | None) -> None:
+    def __exit__(
+        self, exc_type: type[BaseException] | None, exc_value: BaseException | None, exc_tb: TracebackType | None, /
+    ) -> None:
         """
         release()
 
@@ -86,24 +89,28 @@ if sys.version_info >= (3, 13):
     class _ThreadHandle:
         ident: int
 
-        def join(self, timeout: float | None = None, /) -> None: unsafe()
+        def join(self, timeout: FloatInt | None = None, /) -> None: unsafe()
         def is_done(self) -> bool: no_effects()
         def _set_done(self) -> None: unsafe()
 
     def start_joinable_thread(
         function: Callable[[], object], handle: _ThreadHandle | None = None, daemon: bool = True
     ) -> _ThreadHandle: unsafe()
+
     @final
     class lock:
-        def acquire(self, blocking: bool = True, timeout: float = -1) -> bool: unsafe()
+        def acquire(self, blocking: bool = True, timeout: float | int = -1) -> bool: unsafe()
         def release(self) -> None: unsafe()
         def locked(self) -> bool: no_effects()
-        def acquire_lock(self, blocking: bool = True, timeout: float = -1) -> bool: unsafe()
-        def release_lock(self) -> None: unsafe()
-        def locked_lock(self) -> bool: no_effects()
+        @deprecated("Obsolete synonym. Use `acquire()` instead.")
+        def acquire_lock(self, blocking: bool = True, timeout: float | int = -1) -> bool: unsafe()  # undocumented
+        @deprecated("Obsolete synonym. Use `release()` instead.")
+        def release_lock(self) -> None: unsafe()  # undocumented
+        @deprecated("Obsolete synonym. Use `locked()` instead.")
+        def locked_lock(self) -> bool: no_effects()  # undocumented
         def __enter__(self) -> bool: unsafe()
         def __exit__(
-            self, type: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None
+            self, exc_type: type[BaseException] | None, exc_value: BaseException | None, exc_tb: TracebackType | None, /
         ) -> None: unsafe()
 
     LockType = lock
@@ -122,7 +129,7 @@ else:
         unlock it.  A thread attempting to lock a lock that it has already locked
         will block until another thread unlocks it.  Deadlocks may ensue.
         """
-        def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        def acquire(self, blocking: bool = True, timeout: float | int = -1) -> bool:
             """
             acquire(blocking=True, timeout=-1) -> bool
             (acquire_lock() is an obsolete synonym)
@@ -153,7 +160,8 @@ else:
             Return whether the lock is in the locked state.
             """
             no_effects()
-        def acquire_lock(self, blocking: bool = True, timeout: float = -1) -> bool:
+        @deprecated("Obsolete synonym. Use `acquire()` instead.")
+        def acquire_lock(self, blocking: bool = True, timeout: float | int = -1) -> bool:
             """
             acquire(blocking=True, timeout=-1) -> bool
             (acquire_lock() is an obsolete synonym)
@@ -166,6 +174,7 @@ else:
             The blocking operation is interruptible.
             """
             unsafe()
+        @deprecated("Obsolete synonym. Use `release()` instead.")
         def release_lock(self) -> None:
             """
             release()
@@ -176,6 +185,7 @@ else:
             but it needn't be locked by the same thread that unlocks it.
             """
             unsafe()
+        @deprecated("Obsolete synonym. Use `locked()` instead.")
         def locked_lock(self) -> bool:
             """
             locked() -> bool
@@ -239,8 +249,8 @@ def start_new_thread(function: Callable[..., object], args: tuple[Any, ...], kwa
     """
     ...
 
-# Obsolete synonym for start_new_thread()
 @overload
+@deprecated("Obsolete synonym. Use `start_new_thread()` instead.")
 def start_new(function: Callable[[Unpack[_Ts]], object], args: tuple[Unpack[_Ts]], /) -> int:
     """
     start_new_thread(function, args[, kwargs])
@@ -255,6 +265,7 @@ def start_new(function: Callable[[Unpack[_Ts]], object], args: tuple[Unpack[_Ts]
     """
     unsafe()
 @overload
+@deprecated("Obsolete synonym. Use `start_new_thread()` instead.")
 def start_new(function: Callable[..., object], args: tuple[Any, ...], kwargs: dict[str, Any], /) -> int:
     """
     start_new_thread(function, args[, kwargs])
@@ -269,24 +280,19 @@ def start_new(function: Callable[..., object], args: tuple[Any, ...], kwargs: di
     """
     ...
 
-if sys.version_info >= (3, 10):
-    def interrupt_main(signum: signal.Signals = signal.SIGINT, /) -> None:
-        """
-        interrupt_main(signum=signal.SIGINT, /)
+def interrupt_main(signum: signal.Signals = signal.SIGINT, /) -> None:
+    """
+    interrupt_main(signum=signal.SIGINT, /)
 
-        Simulate the arrival of the given signal in the main thread,
-        where the corresponding signal handler will be executed.
-        If *signum* is omitted, SIGINT is assumed.
-        A subthread can use this function to interrupt the main thread.
+    Simulate the arrival of the given signal in the main thread,
+    where the corresponding signal handler will be executed.
+    If *signum* is omitted, SIGINT is assumed.
+    A subthread can use this function to interrupt the main thread.
 
-        Note: the default signal handler for SIGINT raises ``KeyboardInterrupt``.
-        """
-        unsafe()
-
-else:
-    def interrupt_main() -> None: unsafe()
-
-def exit() -> NoReturn:
+    Note: the default signal handler for SIGINT raises ``KeyboardInterrupt``.
+    """
+    unsafe()
+def exit() -> Never:
     """
     exit()
     (exit_thread() is an obsolete synonym)
@@ -295,7 +301,8 @@ def exit() -> NoReturn:
     thread to exit silently unless the exception is caught.
     """
     unsafe()
-def exit_thread() -> NoReturn:
+@deprecated("Obsolete synonym. Use `exit()` instead.")
+def exit_thread() -> Never:
     """
     exit()
     (exit_thread() is an obsolete synonym)
@@ -313,6 +320,7 @@ def allocate_lock() -> LockType:
     information about locks.
     """
     no_effects()
+@deprecated("Obsolete synonym. Use `allocate_lock()` instead.")
 def allocate() -> LockType:
     """
     allocate_lock() -> lock object
@@ -369,6 +377,7 @@ def get_native_id() -> int:
     particular thread within a system.
     """
     unsafe()
+
 @final
 class _ExceptHookArgs(structseq[Any], tuple[type[BaseException], BaseException | None, TracebackType | None, Thread | None]):
     """
@@ -376,8 +385,7 @@ class _ExceptHookArgs(structseq[Any], tuple[type[BaseException], BaseException |
 
     Type used to pass arguments to threading.excepthook.
     """
-    if sys.version_info >= (3, 10):
-        __match_args__: Final = ("exc_type", "exc_value", "exc_traceback", "thread")
+    __match_args__: Final = ("exc_type", "exc_value", "exc_traceback", "thread")
 
     @property
     def exc_type(self) -> type[BaseException]:

@@ -24,11 +24,16 @@ if it is -1, mktime() should guess based on the date and time.
 """
 
 import sys
-from _typeshed import structseq
-from typing import Any, Final, Literal, Protocol, final, type_check_only
-from typing_extensions import TypeAlias
+from _typeshed import FloatInt, structseq
+from typing import Any, Final, Literal, Protocol, SupportsFloat, SupportsIndex, TypeAlias, final, type_check_only
 
 _TimeTuple: TypeAlias = tuple[int, int, int, int, int, int, int, int, int]
+
+if sys.version_info >= (3, 15):
+    _SupportsFloatOrIndex: TypeAlias = SupportsFloat | SupportsIndex
+else:
+    # time functions only accept float, *not* SupportsFloat
+    _SupportsFloatOrIndex: TypeAlias = float | SupportsIndex
 
 altzone: int
 daylight: int
@@ -75,8 +80,7 @@ class struct_time(structseq[Any | int], _TimeTuple):
     field tm_year is the actual year, not year - 1900.  See individual
     fields' descriptions for details.
     """
-    if sys.version_info >= (3, 10):
-        __match_args__: Final = ("tm_year", "tm_mon", "tm_mday", "tm_hour", "tm_min", "tm_sec", "tm_wday", "tm_yday", "tm_isdst")
+    __match_args__: Final = ("tm_year", "tm_mon", "tm_mday", "tm_hour", "tm_min", "tm_sec", "tm_wday", "tm_yday", "tm_isdst")
 
     @property
     def tm_year(self) -> int:
@@ -133,7 +137,7 @@ def asctime(time_tuple: _TimeTuple | struct_time = ..., /) -> str:
     is used.
     """
     no_effects()
-def ctime(seconds: float | None = None, /) -> str:
+def ctime(seconds: _SupportsFloatOrIndex | None = None, /) -> str:
     """
     ctime(seconds) -> string
 
@@ -142,7 +146,7 @@ def ctime(seconds: float | None = None, /) -> str:
     not present, current time as returned by localtime() is used.
     """
     no_effects()
-def gmtime(seconds: float | None = None, /) -> struct_time:
+def gmtime(seconds: _SupportsFloatOrIndex | None = None, /) -> struct_time:
     """
     gmtime([seconds]) -> (tm_year, tm_mon, tm_mday, tm_hour, tm_min,
                            tm_sec, tm_wday, tm_yday, tm_isdst)
@@ -154,7 +158,7 @@ def gmtime(seconds: float | None = None, /) -> struct_time:
     attributes only.
     """
     no_effects()
-def localtime(seconds: float | None = None, /) -> struct_time:
+def localtime(seconds: _SupportsFloatOrIndex | None = None, /) -> struct_time:
     """
     localtime([seconds]) -> (tm_year,tm_mon,tm_mday,tm_hour,tm_min,
                               tm_sec,tm_wday,tm_yday,tm_isdst)
@@ -173,7 +177,7 @@ def mktime(time_tuple: _TimeTuple | struct_time, /) -> float:
     of the timezone or altzone attributes on the time module.
     """
     no_effects()
-def sleep(seconds: float, /) -> None:
+def sleep(seconds: _SupportsFloatOrIndex, /) -> None:
     """
     sleep(seconds)
 
@@ -270,7 +274,7 @@ class _ClockInfo(Protocol):
     adjustable: bool
     implementation: str
     monotonic: bool
-    resolution: float
+    resolution: FloatInt
 
 def get_clock_info(name: Literal["monotonic", "perf_counter", "process_time", "time", "thread_time"], /) -> _ClockInfo:
     """
@@ -316,7 +320,7 @@ if sys.platform != "win32":
         Return the time of the specified clock clk_id.
         """
         no_effects()
-    def clock_settime(clk_id: int, time: float, /) -> None:
+    def clock_settime(clk_id: int, time: FloatInt, /) -> None:
         """
         clock_settime(clk_id, time)
 
@@ -341,8 +345,7 @@ if sys.platform != "win32":
         no_effects()
 
 if sys.platform == "linux":
-    def pthread_getcpuclockid(thread_id: int, /) -> int:
-        no_effects()
+    def pthread_getcpuclockid(thread_id: int, /) -> int: no_effects()
 
 def monotonic_ns() -> int:
     """

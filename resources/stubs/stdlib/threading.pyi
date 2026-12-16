@@ -1,12 +1,12 @@
 import _thread
 import sys
 from _thread import _ExceptHookArgs
-from _typeshed import ProfileFunction, TraceFunction
-from collections.abc import Callable, Iterable, Mapping
-from contextvars import ContextVar
+from _typeshed import FloatInt, ProfileFunction, TraceFunction
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextvars import Context
 from types import TracebackType
 from typing import Any, Final, TypeVar, final
-from typing_extensions import deprecated
+from typing_extensions import Self, deprecated
 
 _T = TypeVar("_T")
 
@@ -29,6 +29,8 @@ __all__ = [
     "Timer",
     "ThreadError",
     "ExceptHookArgs",
+    "getprofile",
+    "gettrace",
     "setprofile",
     "settrace",
     "local",
@@ -37,11 +39,11 @@ __all__ = [
     "get_native_id",
 ]
 
-if sys.version_info >= (3, 10):
-    __all__ += ["getprofile", "gettrace"]
-
 if sys.version_info >= (3, 12):
     __all__ += ["setprofile_all_threads", "settrace_all_threads"]
+
+if sys.version_info >= (3, 15):
+    __all__ += ["concurrent_tee", "serialize_iterator", "synchronized_iterator"]
 
 _profile_hook: ProfileFunction | None
 
@@ -68,16 +70,28 @@ def get_ident() -> int:
 def get_native_id() -> int: unsafe()
 def enumerate() -> list[Thread]: no_effects()
 def main_thread() -> Thread: no_effects()
-def settrace(func: TraceFunction) -> None: unsafe()
+def settrace(func: TraceFunction | None) -> None: unsafe()
 def setprofile(func: ProfileFunction | None) -> None: unsafe()
 
 if sys.version_info >= (3, 12):
     def setprofile_all_threads(func: ProfileFunction | None) -> None: unsafe()
-    def settrace_all_threads(func: TraceFunction) -> None: unsafe()
+    def settrace_all_threads(func: TraceFunction | None) -> None: unsafe()
 
-if sys.version_info >= (3, 10):
-    def gettrace() -> TraceFunction | None: no_effects()
-    def getprofile() -> ProfileFunction | None: no_effects()
+def gettrace() -> TraceFunction | None: no_effects()
+def getprofile() -> ProfileFunction | None: no_effects()
+
+if sys.version_info >= (3, 15):
+    @final
+    class serialize_iterator(Iterator[_T]):
+        def __init__(self, iterable: Iterable[_T]) -> None: ...
+        def __iter__(self) -> Self: ...
+        def __next__(self) -> _T: ...
+        def send(self, value: Any, /) -> _T: ...
+        def throw(self, typ: type[BaseException], val: BaseException | object = ..., tb: TracebackType | None = ...) -> _T: ...
+        def close(self) -> None: ...
+
+    def synchronized_iterator(func: Callable[..., Iterable[_T]]) -> Callable[..., Iterator[_T]]: ...
+    def concurrent_tee(iterable: Iterable[_T], n: int = 2) -> tuple[Iterator[_T], ...]: ...
 
 def stack_size(size: int = 0, /) -> int:
     """
@@ -130,7 +144,7 @@ class Thread:
             kwargs: Mapping[str, Any] | None = None,
             *,
             daemon: bool | None = None,
-            context: ContextVar[Any] | None = None,
+            context: Context | None = None,
         ) -> None: no_effects()
     else:
         def __init__(
@@ -146,7 +160,7 @@ class Thread:
 
     def start(self) -> None: unsafe()
     def run(self) -> None: unsafe()
-    def join(self, timeout: float | None = None) -> None: unsafe()
+    def join(self, timeout: FloatInt | None = None) -> None: unsafe()
     @property
     def native_id(self) -> int | None:
         """
@@ -172,12 +186,11 @@ class _DummyThread(Thread):
 # This is actually the function _thread.allocate_lock for <= 3.12
 Lock = _thread.LockType
 
-
 # Python implementation of RLock.
 @final
 class _RLock:
     _count: int
-    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool: unsafe()
+    def acquire(self, blocking: bool = True, timeout: float | int = -1) -> bool: unsafe()
     def release(self) -> None: unsafe()
     __enter__ = acquire
     def __exit__(self, t: type[BaseException] | None, v: BaseException | None, tb: TracebackType | None) -> None: unsafe()
@@ -193,13 +206,13 @@ class Condition:
     def __exit__(
         self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: TracebackType | None
     ) -> None: unsafe()
-    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool: unsafe()
+    def acquire(self, blocking: bool = True, timeout: float | int = -1) -> bool: unsafe()
     def release(self) -> None: unsafe()
     if sys.version_info >= (3, 14):
         def locked(self) -> bool: no_effects()
 
-    def wait(self, timeout: float | None = None) -> bool: unsafe()
-    def wait_for(self, predicate: Callable[[], _T], timeout: float | None = None) -> _T: unsafe()
+    def wait(self, timeout: FloatInt | None = None) -> bool: unsafe()
+    def wait_for(self, predicate: Callable[[], _T], timeout: FloatInt | None = None) -> _T: unsafe()
     def notify(self, n: int = 1) -> None: unsafe()
     def notify_all(self) -> None: unsafe()
     @deprecated("Deprecated since Python 3.10. Use `notify_all()` instead.")
@@ -209,8 +222,8 @@ class Semaphore:
     _value: int
     def __init__(self, value: int = 1) -> None: no_effects()
     def __exit__(self, t: type[BaseException] | None, v: BaseException | None, tb: TracebackType | None) -> None: unsafe()
-    def acquire(self, blocking: bool = True, timeout: float | None = None) -> bool: unsafe()
-    def __enter__(self, blocking: bool = True, timeout: float | None = None) -> bool: unsafe()
+    def acquire(self, blocking: bool = True, timeout: FloatInt | None = None) -> bool: unsafe()
+    def __enter__(self, blocking: bool = True, timeout: FloatInt | None = None) -> bool: unsafe()
     def release(self, n: int = 1) -> None: unsafe()
 
 class BoundedSemaphore(Semaphore): ...
@@ -221,23 +234,22 @@ class Event:
     def isSet(self) -> bool: no_effects()
     def set(self) -> None: unsafe()
     def clear(self) -> None: unsafe()
-    def wait(self, timeout: float | None = None) -> bool: unsafe()
+    def wait(self, timeout: FloatInt | None = None) -> bool: unsafe()
 
 excepthook: Callable[[_ExceptHookArgs], object]
-if sys.version_info >= (3, 10):
-    __excepthook__: Callable[[_ExceptHookArgs], object]
+__excepthook__: Callable[[_ExceptHookArgs], object]
 ExceptHookArgs = _ExceptHookArgs
 
 class Timer(Thread):
     args: Iterable[Any]  # undocumented
     finished: Event  # undocumented
     function: Callable[..., Any]  # undocumented
-    interval: float  # undocumented
+    interval: FloatInt  # undocumented
     kwargs: Mapping[str, Any]  # undocumented
 
     def __init__(
         self,
-        interval: float,
+        interval: FloatInt,
         function: Callable[..., object],
         args: Iterable[Any] | None = None,
         kwargs: Mapping[str, Any] | None = None,
@@ -257,8 +269,8 @@ class Barrier:
     def broken(self) -> bool:
         """Return True if the barrier is in a broken state."""
         ...
-    def __init__(self, parties: int, action: Callable[[], None] | None = None, timeout: float | None = None) -> None: no_effects()
-    def wait(self, timeout: float | None = None) -> int: unsafe()
+    def __init__(self, parties: int, action: Callable[[], None] | None = None, timeout: FloatInt | None = None) -> None: no_effects()
+    def wait(self, timeout: FloatInt | None = None) -> int: unsafe()
     def reset(self) -> None: unsafe()
     def abort(self) -> None: unsafe()
 

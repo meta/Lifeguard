@@ -3,8 +3,8 @@ import sys
 from collections.abc import Callable, Iterable, Mapping, Set as AbstractSet
 from threading import Lock, Semaphore, Thread
 from types import GenericAlias
-from typing import Any, Generic, Protocol, TypeVar, overload, type_check_only
-from typing_extensions import Self, TypeAlias, TypeVarTuple, Unpack
+from typing import Any, Generic, Protocol, TypeAlias, TypeVar, overload, type_check_only
+from typing_extensions import Self, TypeVarTuple, Unpack
 from weakref import ref
 
 from ._base import BrokenExecutor, Executor, Future
@@ -43,10 +43,12 @@ if sys.version_info >= (3, 14):
         def prepare(
             cls, initializer: Callable[[], object], initargs: tuple[()]
         ) -> tuple[Callable[[], Self], _ResolveTaskFunc]: ...
+
         @overload
         def __init__(self, initializer: Callable[[Unpack[_Ts]], object], initargs: tuple[Unpack[_Ts]]) -> None: no_effects()
         @overload
         def __init__(self, initializer: Callable[[], object], initargs: tuple[()]) -> None: ...
+
         def initialize(self) -> None: unsafe()
         def finalize(self) -> None: unsafe()
         def run(self, task: _Task) -> None: unsafe()
@@ -69,7 +71,13 @@ else:
         kwargs: Mapping[str, Any]
         def __init__(self, future: Future[_S], fn: Callable[..., _S], args: Iterable[Any], kwargs: Mapping[str, Any]) -> None: no_effects()
         def run(self) -> None: unsafe()
-        def __class_getitem__(cls, item: Any, /) -> GenericAlias: no_effects()
+        def __class_getitem__(cls, item: Any, /) -> GenericAlias:
+            """
+            Represent a PEP 585 generic type
+
+            E.g. for t = list[int], t.__origin__ is list and t.__args__ is (int,).
+            """
+            no_effects()
 
     def _worker(
         executor_reference: ref[Any],
@@ -95,7 +103,7 @@ class ThreadPoolExecutor(Executor):
         _create_worker_context: Callable[[], WorkerContext]
         _resolve_work_item_task: _ResolveTaskFunc
     else:
-        _initializer: Callable[..., None] | None
+        _initializer: Callable[..., object] | None
         _initargs: tuple[Any, ...]
     _work_queue: queue.SimpleQueue[_WorkItem[Any]]
 
@@ -136,5 +144,6 @@ class ThreadPoolExecutor(Executor):
         initializer: Callable[[Unpack[_Ts]], object],
         initargs: tuple[Unpack[_Ts]],
     ) -> None: ...
+
     def _adjust_thread_count(self) -> None: unsafe()
     def _initializer_failed(self) -> None: unsafe()

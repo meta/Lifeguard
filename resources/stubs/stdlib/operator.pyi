@@ -192,7 +192,10 @@ class attrgetter(Generic[_T_co]):
     def __new__(cls, attr: str, attr2: str, attr3: str, attr4: str, /) -> attrgetter[tuple[Any, Any, Any, Any]]: ...
     @overload
     def __new__(cls, attr: str, /, *attrs: str) -> attrgetter[tuple[Any, ...]]: ...
-    def __call__(self, obj: Any, /) -> _T_co: ...
+
+    def __call__(self, obj: Any, /) -> _T_co:
+        """Call self as a function."""
+        ...
 
 @final
 class itemgetter(Generic[_T_co]):
@@ -200,16 +203,23 @@ class itemgetter(Generic[_T_co]):
     def __new__(cls, item: _T, /) -> itemgetter[_T]: ...
     @overload
     def __new__(cls, item1: _T1, item2: _T2, /, *items: Unpack[_Ts]) -> itemgetter[tuple[_T1, _T2, Unpack[_Ts]]]: ...
+
     # __key: _KT_contra in SupportsGetItem seems to be causing variance issues, ie:
     # TypeVar "_KT_contra@SupportsGetItem" is contravariant
     #   "tuple[int, int]" is incompatible with protocol "SupportsIndex"
     # preventing [_T_co, ...] instead of [Any, ...]
     #
-    # A suspected mypy issue prevents using [..., _T] instead of [..., Any] here.
-    # https://github.com/python/mypy/issues/14032
-    def __call__(self, obj: SupportsGetItem[Any, Any]) -> Any: ...
+    # If we can't infer a literal key from __new__ (ie: `itemgetter[Literal[0]]` for `itemgetter(0)`),
+    # then we can't annotate __call__'s return type or it'll break on tuples
+    #
+    # These issues are best demonstrated by the `itertools.check_itertools_recipes.unique_justseen` test.
+    def __call__(self, obj: SupportsGetItem[Any, Any]) -> Any:
+        """Call self as a function."""
+        ...
 
 @final
 class methodcaller:
     def __new__(cls, name: str, /, *args: Any, **kwargs: Any) -> Self: no_effects()
-    def __call__(self, obj: Any) -> Any: ...
+    def __call__(self, obj: Any) -> Any:
+        """Call self as a function."""
+        ...

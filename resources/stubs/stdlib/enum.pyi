@@ -4,9 +4,8 @@ import types
 from _typeshed import SupportsKeysAndGetItem, Unused
 from builtins import property as _builtins_property
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from typing import Any, Final, Generic, Literal, TypeVar, overload
-from typing_extensions import disjoint_base, Self, TypeAlias
-
+from typing import Any, Final, Generic, Literal, SupportsIndex, TypeAlias, TypeVar, overload
+from typing_extensions import Self, disjoint_base
 
 __all__ = ["EnumMeta", "Enum", "IntEnum", "Flag", "IntFlag", "auto", "unique"]
 
@@ -38,6 +37,8 @@ if sys.version_info >= (3, 11):
 
 if sys.version_info >= (3, 13):
     __all__ += ["EnumDict"]
+if sys.version_info >= (3, 15):
+    __all__ += ["show_flag_values", "bin"]
 
 _EnumMemberT = TypeVar("_EnumMemberT")
 _EnumerationT = TypeVar("_EnumerationT", bound=type[Enum])
@@ -53,9 +54,7 @@ _EnumerationT = TypeVar("_EnumerationT", bound=type[Enum])
 # <enum 'Foo'>
 # >>> Enum('Foo', names={'RED': 1, 'YELLOW': 2})
 # <enum 'Foo'>
-_EnumNames: TypeAlias = (
-    str | Iterable[str] | Iterable[Iterable[str | Any]] | Mapping[str, Any]
-)
+_EnumNames: TypeAlias = str | Iterable[str] | Iterable[Iterable[str | Any]] | Mapping[str, Any]
 _Signature: TypeAlias = Any  # TODO: Unable to import Signature from inspect module
 
 if sys.version_info >= (3, 11):
@@ -81,13 +80,10 @@ class _EnumDict(dict[str, Any]):
         # Unlike with MutableMapping.update(), the first argument is required,
         # hence the type: ignore
         @overload  # type: ignore[override]
-        def update(
-            self, members: SupportsKeysAndGetItem[str, Any], **more_members: Any
-        ) -> None: mutation()
+        def update(self, members: SupportsKeysAndGetItem[str, Any], **more_members: Any) -> None: mutation()
         @overload
-        def update(
-            self, members: Iterable[tuple[str, Any]], **more_members: Any
-        ) -> None: mutation()
+        def update(self, members: Iterable[tuple[str, Any]], **more_members: Any) -> None: mutation()
+
     if sys.version_info >= (3, 13):
         @property
         def member_names(self) -> list[str]: no_effects()
@@ -110,33 +106,23 @@ class EnumMeta(type):
         ) -> _typeshed.Self: no_effects()
     else:
         def __new__(
-            metacls: type[_typeshed.Self],
-            cls: str,
-            bases: tuple[type, ...],
-            classdict: _EnumDict,
-            **kwds: Any,
+            metacls: type[_typeshed.Self], cls: str, bases: tuple[type, ...], classdict: _EnumDict, **kwds: Any
         ) -> _typeshed.Self: no_effects()
 
     @classmethod
-    def __prepare__(
-        metacls, cls: str, bases: tuple[type, ...], **kwds: Any
-    ) -> _EnumDict: no_effects()  # type: ignore[override]
+    def __prepare__(metacls, cls: str, bases: tuple[type, ...], **kwds: Any) -> _EnumDict: no_effects()  # type: ignore[override]
     def __iter__(self: type[_EnumMemberT]) -> Iterator[_EnumMemberT]: no_effects()
     def __reversed__(self: type[_EnumMemberT]) -> Iterator[_EnumMemberT]: no_effects()
     if sys.version_info >= (3, 12):
         def __contains__(self: type[Any], value: object) -> bool: no_effects()
     elif sys.version_info >= (3, 11):
-        def __contains__(self: type[Any], member: object) -> bool: no_effects()
-    elif sys.version_info >= (3, 10):
-        def __contains__(self: type[Any], obj: object) -> bool: no_effects()
+        def __contains__(self: type[Any], member: Enum) -> bool: no_effects()
     else:
-        def __contains__(self: type[Any], member: object) -> bool: no_effects()
+        def __contains__(self: type[Any], obj: Enum) -> bool: no_effects()
 
     def __getitem__(self: type[_EnumMemberT], name: str) -> _EnumMemberT: no_effects()
     @_builtins_property
-    def __members__(
-        self: type[_EnumMemberT],
-    ) -> types.MappingProxyType[str, _EnumMemberT]:
+    def __members__(self: type[_EnumMemberT]) -> types.MappingProxyType[str, _EnumMemberT]:
         """
         Returns a mapping of member name->value.
 
@@ -150,9 +136,7 @@ class EnumMeta(type):
 
     # Overload 1: Value lookup on an already existing enum class (simple case)
     @overload
-    def __call__(
-        cls: type[_EnumMemberT], value: Any, names: None = None
-    ) -> _EnumMemberT: no_effects()
+    def __call__(cls: type[_EnumMemberT], value: Any, names: None = None) -> _EnumMemberT: no_effects()
 
     # Overload 2: Functional API for constructing new enum classes.
     if sys.version_info >= (3, 11):
@@ -190,9 +174,7 @@ class EnumMeta(type):
     #
     if sys.version_info >= (3, 12):
         @overload
-        def __call__(
-            cls: type[_EnumMemberT], value: Any, *values: Any
-        ) -> _EnumMemberT: no_effects()
+        def __call__(cls: type[_EnumMemberT], value: Any, *values: Any) -> _EnumMemberT: no_effects()
     if sys.version_info >= (3, 14):
         @property
         def __signature__(cls) -> _Signature: no_effects()
@@ -228,9 +210,7 @@ class Enum(metaclass=EnumMeta):
     @classmethod
     def _missing_(cls, value: object) -> Any: no_effects()
     @staticmethod
-    def _generate_next_value_(
-        name: str, start: int, count: int, last_values: list[Any]
-    ) -> Any: no_effects()
+    def _generate_next_value_(name: str, start: int, count: int, last_values: list[Any]) -> Any: no_effects()
     # It's not true that `__new__` will accept any argument type,
     # so ideally we'd use `Any` to indicate that the argument type is inexpressible.
     # However, using `Any` causes too many false-positives for those using mypy's `--disallow-any-expr`
@@ -283,6 +263,7 @@ _auto_null: Any
 class Flag(Enum):
     _name_: str | None  # type: ignore[assignment]
     _value_: int
+    _numeric_repr_: Callable[[int], str]
     @_magic_enum_attr
     def name(self) -> str | None: no_effects()  # type: ignore[override]
     @_magic_enum_attr
@@ -307,9 +288,7 @@ if sys.version_info >= (3, 11):
         @_magic_enum_attr
         def value(self) -> str: no_effects()
         @staticmethod
-        def _generate_next_value_(
-            name: str, start: int, count: int, last_values: list[str]
-        ) -> str: no_effects()
+        def _generate_next_value_(name: str, start: int, count: int, last_values: list[str]) -> str: no_effects()
 
     class EnumCheck(StrEnum):
         CONTINUOUS = "no skipped integer values"
@@ -339,6 +318,8 @@ if sys.version_info >= (3, 11):
     def global_enum(cls: _EnumerationT, update_str: bool = False) -> _EnumerationT: no_effects()
     def global_enum_repr(self: Enum) -> str: no_effects()
     def global_flag_repr(self: Flag) -> str: no_effects()
+    def show_flag_values(value: int) -> list[int]: ...
+    def bin(num: SupportsIndex, max_bits: int | None = None) -> str: ...
 
 if sys.version_info >= (3, 12):
     # The body of the class is the same, but the base classes are different.
@@ -381,8 +362,7 @@ class auto:
     _value_: Any
     @_magic_enum_attr
     def value(self) -> Any: no_effects()
-    def __new__(cls) -> Self:
-        no_effects()
+    def __new__(cls) -> Self: no_effects()
 
     # These don't exist, but auto is basically immediately replaced with
     # either an int or a str depending on the type of the enum. StrEnum's auto
@@ -400,6 +380,4 @@ class auto:
 
 if sys.version_info >= (3, 11):
     def pickle_by_global_name(self: Enum, proto: int) -> str: no_effects()
-    def pickle_by_enum_name(
-        self: _EnumMemberT, proto: int
-    ) -> tuple[Callable[..., Any], tuple[type[_EnumMemberT], str]]: no_effects()
+    def pickle_by_enum_name(self: _EnumMemberT, proto: int) -> tuple[Callable[..., Any], tuple[type[_EnumMemberT], str]]: no_effects()
