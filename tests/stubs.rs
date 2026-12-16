@@ -9,11 +9,57 @@
 mod tests {
     use std::path::PathBuf;
 
+    use lifeguard::config::AnalysisConfig;
+    use lifeguard::errors::ErrorKind;
+    use lifeguard::imports::ImportGraph;
+    use lifeguard::project;
+    use lifeguard::pyrefly::module_name::ModuleName;
     use lifeguard::pyrefly::sys_info::PythonVersion;
     use lifeguard::source_map::ModuleProvider;
     use lifeguard::source_map::SourceMap;
     use lifeguard::source_map::Sources;
     use lifeguard::test_lib::*;
+
+    fn errors_at_315(modules: &[(&str, &str)]) -> Vec<(String, Vec<ErrorKind>)> {
+        let version = PythonVersion::new(3, 15, 0);
+        let sources = TestSources::new_with_version(modules, version);
+        let config = AnalysisConfig::with_python_version(version, None);
+        let (graph, exports, in_scope) = ImportGraph::make_with_exports(&sources, &config);
+        let output = project::run_analysis(
+            &sources,
+            &exports,
+            &graph,
+            &config,
+            project::ExecutionMode::WholeProgram,
+            &in_scope,
+        );
+        modules
+            .iter()
+            .map(|(name, _)| {
+                let safety = output.safety_map.get(&ModuleName::from_str(name)).unwrap();
+                let kinds = safety.as_safety().unwrap().errors.iter().map(|e| e.kind);
+                ((*name).to_owned(), kinds.collect())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_python315_frozendict_and_sentinel_constructors_are_safe() {
+        let modules = [
+            (
+                "literal",
+                "FD = frozendict(a=1)\nMISSING = sentinel('MISSING')",
+            ),
+            ("pairs", "FD = frozendict([('a', 1)])"),
+            (
+                "qualified",
+                "import builtins\nFD = builtins.frozendict({'a': 1})",
+            ),
+        ];
+        for (name, errors) in errors_at_315(&modules) {
+            assert_eq!(errors, vec![], "{name}");
+        }
+    }
 
     /// Bundled stubs are read at the analyzed version, so a builtin added in 3.15
     /// exists for 3.15 and not for 3.14.

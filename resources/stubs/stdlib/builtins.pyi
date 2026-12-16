@@ -3851,7 +3851,9 @@ if sys.version_info >= (3, 15):
     @disjoint_base
     class frozendict(Mapping[_KT, _VT_co]):
         @overload
-        def __new__(cls, /) -> frozendict[Any, Any]: ...
+        def __new__(cls, /) -> frozendict[Any, Any]:
+            dunder("__iter__")
+            dunder("__getitem__")
         @overload
         def __new__(cls: type[frozendict[str, _VT]], /, **kwargs: _VT) -> frozendict[str, _VT]: ...
         @overload
@@ -3900,6 +3902,10 @@ if sys.version_info >= (3, 15):
         def __ror__(self, value: dict[_T1, _T2], /) -> dict[_KT | _T1, _VT_co | _T2]: ...
         @overload
         def __ror__(self, value: frozendict[_T1, _T2], /) -> frozendict[_KT | _T1, _VT_co | _T2]: ...
+
+    @final
+    class sentinel:
+        def __new__(cls, name: str, /) -> Self: no_effects()
 
 @disjoint_base
 class set(MutableSet[_T]):
