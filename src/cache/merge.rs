@@ -305,7 +305,15 @@ impl CachedSafety {
     /// AnalysisError always wins. Between two Ok results, keep the union of errors.
     pub(crate) fn merge(&mut self, other: CachedSafety) {
         match (&mut *self, other) {
-            // AnalysisError is the most conservative — keep it
+            // AnalysisError is the most conservative — keep it, and the smaller message
+            (
+                CachedSafety::AnalysisError { message },
+                CachedSafety::AnalysisError { message: other },
+            ) => {
+                if other < *message {
+                    *message = other;
+                }
+            }
             (CachedSafety::AnalysisError { .. }, _) => {}
             (_, other @ CachedSafety::AnalysisError { .. }) => *self = other,
             // Both Ok: merge errors and overrides
@@ -439,6 +447,21 @@ mod tests {
 
     /// Two libraries can each hold a copy of the same module; keeping only the
     /// receiver's loses the hop a dropped record would have completed.
+    #[test]
+    fn two_analysis_errors_keep_the_smaller_message_in_either_order() {
+        let failed = |message: &str| CachedSafety::AnalysisError {
+            message: message.to_owned(),
+        };
+        for (first, second) in [("a", "b"), ("b", "a")] {
+            let mut merged = failed(first);
+            merged.merge(failed(second));
+            assert!(
+                matches!(&merged, CachedSafety::AnalysisError { message } if message == "a"),
+                "merging {first:?} with {second:?} should keep \"a\""
+            );
+        }
+    }
+
     #[test]
     fn merge_keeps_both_copies_forwarded_params() {
         let name = ModuleName::from_str("pkg.mod");
