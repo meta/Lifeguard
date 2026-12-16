@@ -50,6 +50,7 @@ use crate::project::AnalysisOutput;
 use crate::project::SafetyMap;
 use crate::pyrefly::sys_info::PythonVersion;
 use crate::runner::Options;
+use crate::runner::default_python_version;
 use crate::source_map::AstResult;
 use crate::source_map::ModuleProvider;
 use crate::source_map::bundled_stub_sources;
@@ -100,6 +101,20 @@ pub fn shared_stubs() -> &'static Stubs {
 /// Sharing one default-version graph would hide those edges from a test built
 /// with [`TestSources::new_with_version`], and the stub would be treated as a
 /// missing import rather than resolved.
+/// The bundled stubs analyzed at one Python version, built once per version.
+fn versioned_stubs(python_version: PythonVersion) -> Arc<Stubs> {
+    static STUBS: OnceLock<Mutex<HashMap<PythonVersion, Arc<Stubs>>>> = OnceLock::new();
+    let mut stubs = STUBS
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    Arc::clone(
+        stubs
+            .entry(python_version)
+            .or_insert_with(|| Arc::new(Stubs::new_with_version(python_version))),
+    )
+}
+
 fn stub_import_graph(python_version: PythonVersion) -> Arc<ImportGraph> {
     type Cell = Arc<OnceLock<Arc<ImportGraph>>>;
     static GRAPHS: OnceLock<Mutex<HashMap<PythonVersion, Cell>>> = OnceLock::new();
@@ -192,11 +207,12 @@ pub struct TestSources {
     /// Modules parsed as an `__init__.py`: every ancestor of a module name.
     packages: AHashSet<ModuleName>,
     python_version: PythonVersion,
+    stubs: Arc<Stubs>,
 }
 
 impl TestSources {
     pub fn new(modules: &[(&str, &str)]) -> Self {
-        Self::new_impl(modules, &[], PythonVersion::default())
+        Self::new_impl(modules, &[], default_python_version())
     }
 
     pub fn new_with_version(modules: &[(&str, &str)], python_version: PythonVersion) -> Self {
@@ -204,7 +220,7 @@ impl TestSources {
     }
 
     pub fn new_with_stubs(modules: &[(&str, &str)], stub_names: &[&str]) -> Self {
-        Self::new_impl(modules, stub_names, PythonVersion::default())
+        Self::new_impl(modules, stub_names, default_python_version())
     }
 
     fn new_impl(
@@ -232,6 +248,7 @@ impl TestSources {
             names,
             packages: AHashSet::new(),
             python_version,
+            stubs: versioned_stubs(python_version),
         };
         sources.add_packages_of(sources.names.clone());
         let stubs = sources.referenced_stubs();
@@ -366,7 +383,7 @@ impl ModuleProvider for TestSources {
     }
 
     fn stubs(&self) -> &Stubs {
-        shared_stubs()
+        &self.stubs
     }
 }
 

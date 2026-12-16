@@ -30,7 +30,7 @@ use crate::imports::ImportGraph;
 use crate::module_effects::ModuleEffects;
 use crate::module_info::ModuleInfo;
 use crate::module_parser::ParsedModule;
-use crate::module_parser::parse_pyi;
+use crate::module_parser::parse_pyi_with_version;
 use crate::stubs::Stubs;
 use crate::traits::ExprExt;
 use crate::traits::ModuleNameExt;
@@ -55,12 +55,13 @@ pub fn analyze_str(
     body: &str,
     is_init: bool,
     stubs: &Stubs,
+    config: &AnalysisConfig,
 ) -> AnalyzedModule {
-    let parsed_module = parse_pyi(body, mod_name, is_init);
+    let version = config.sys_info.version();
+    let parsed_module = parse_pyi_with_version(body, mod_name, is_init, version);
     let import_graph = ImportGraph::new();
     let exports = Exports::empty();
-    let config = AnalysisConfig::default();
-    analyze(&parsed_module, &exports, &import_graph, stubs, &config)
+    analyze(&parsed_module, &exports, &import_graph, stubs, config)
 }
 
 /// Implementation of Analyzer for stub files (.pyi).

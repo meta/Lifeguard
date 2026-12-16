@@ -14,10 +14,13 @@ use starlark_map::small_map::SmallMap;
 
 use crate::analyzer::AnalyzedModule;
 use crate::builtins::Builtins;
+use crate::config::AnalysisConfig;
 use crate::effects::EffectKind;
 use crate::hasher::AHashMap;
 use crate::hasher::AHashSet;
 use crate::hasher::HashSetExt;
+use crate::pyrefly::sys_info::PythonVersion;
+use crate::runner::default_python_version;
 use crate::stub_analyzer;
 
 /// A lazily initialized map of parsed stubs. Stores the text of the stub files in the `raw` map on
@@ -30,6 +33,8 @@ pub struct Stubs {
     /// so relative imports (`from .sub import ...`) in package stubs resolve
     /// against the package itself rather than its parent.
     init_modules: AHashSet<ModuleName>,
+    /// The analyzed interpreter: stubs guard definitions on `sys.version_info`.
+    config: AnalysisConfig,
     /// Memoizes `is_method_safe_in_builtins`, whose scan covers every builtin
     /// function scope and returns the same answer at every call site.
     safe_builtin_methods: OnceLock<AHashMap<Name, bool>>,
@@ -37,6 +42,10 @@ pub struct Stubs {
 
 impl Stubs {
     pub fn new() -> Self {
+        Self::new_with_version(default_python_version())
+    }
+
+    pub fn new_with_version(python_version: PythonVersion) -> Self {
         let bundle = lifeguard_stubs::bundled_stubs().unwrap();
         let mut raw = SmallMap::new();
         let mut parsed = SmallMap::new();
@@ -53,6 +62,7 @@ impl Stubs {
             raw,
             parsed,
             init_modules,
+            config: AnalysisConfig::with_python_version(python_version, None),
             safe_builtin_methods: OnceLock::new(),
         }
     }
@@ -67,7 +77,8 @@ impl Stubs {
         let raw = self.raw.get(key)?;
         let parsed = self.parsed.get(key)?;
         let is_init = self.is_init(key);
-        let ret = parsed.get_or_init(|| stub_analyzer::analyze_str(*key, raw, is_init, self));
+        let ret = parsed
+            .get_or_init(|| stub_analyzer::analyze_str(*key, raw, is_init, self, &self.config));
         Some(ret)
     }
 

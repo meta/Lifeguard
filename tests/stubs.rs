@@ -7,7 +7,31 @@
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use lifeguard::pyrefly::sys_info::PythonVersion;
+    use lifeguard::source_map::ModuleProvider;
+    use lifeguard::source_map::SourceMap;
+    use lifeguard::source_map::Sources;
     use lifeguard::test_lib::*;
+
+    /// Bundled stubs are read at the analyzed version, so a builtin added in 3.15
+    /// exists for 3.15 and not for 3.14.
+    #[test]
+    fn test_bundled_stubs_follow_the_selected_version() {
+        for minor in [14, 15] {
+            let version = PythonVersion::new(3, minor, 0);
+            let sources = Sources::new_with_version(SourceMap::default(), PathBuf::new(), version);
+            let test_sources = TestSources::new_with_version(&[], version);
+            for stubs in [sources.stubs(), test_sources.stubs()] {
+                assert_eq!(
+                    stubs.builtins().contains(&"frozendict".into()),
+                    minor >= 15,
+                    "frozendict at {version}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn test_pyjk_integer_construction_is_safe() {

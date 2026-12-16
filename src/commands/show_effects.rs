@@ -42,7 +42,7 @@ pub fn run(args: ShowEffectsArgs) -> Result<()> {
     let python_version = parse_python_version(&args.python_version)?;
     let config = AnalysisConfig::with_python_version(python_version, None);
 
-    let sources = TestSources::new(&[("current_module", &source)]);
+    let sources = TestSources::new_with_version(&[("current_module", &source)], python_version);
     let (import_graph, exports, _) = ImportGraph::make_with_exports(&sources, &config);
 
     let is_init = path

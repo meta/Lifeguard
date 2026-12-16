@@ -424,7 +424,7 @@ impl Sources {
         root_dir: PathBuf,
         python_version: PythonVersion,
     ) -> Self {
-        let stubs = Stubs::new();
+        let stubs = Stubs::new_with_version(python_version);
         let (info_map, stub_overrides) = time("Building source info map", || {
             make_source_info_map(source_map, &root_dir, &stubs)
         });
