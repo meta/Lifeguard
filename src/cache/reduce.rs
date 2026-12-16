@@ -308,6 +308,7 @@ struct ResolutionContext<'a> {
     class_bases: &'a AHashMap<ModuleName, Vec<ModuleName>>,
     constructor_callees: &'a AHashMap<ModuleName, ConstructorCallees>,
     reexport_targets: &'a ReExportTargets<'a>,
+    graph_only_stubs: &'a AHashSet<ModuleName>,
 }
 
 impl<'a> ResolutionContext<'a> {
@@ -322,6 +323,7 @@ impl<'a> ResolutionContext<'a> {
             .with_constructor_callees(self.constructor_callees)
             .with_mro_modules(self.module_names)
             .with_reexport_targets(self.reexport_targets)
+            .with_graph_only_stubs(self.graph_only_stubs)
     }
 }
 
@@ -527,7 +529,8 @@ impl LibraryCache {
             .resolver(&outcome.globally_safe)
             .with_class_bases(ctx.class_bases)
             .with_constructor_callees(ctx.constructor_callees)
-            .with_reexport_targets(ctx.reexport_targets);
+            .with_reexport_targets(ctx.reexport_targets)
+            .with_graph_only_stubs(ctx.graph_only_stubs);
         let promoted: AHashSet<(ModuleName, String)> = outcome.promoted.iter().cloned().collect();
 
         self.modules.par_iter_mut().for_each(|module| {
@@ -981,7 +984,8 @@ impl LibraryCache {
                         .with_class_bases(&class_bases)
                         .with_constructor_callees(&constructor_callees)
                         .with_mro_modules(&module_names)
-                        .with_reexport_targets(&reexport_targets);
+                        .with_reexport_targets(&reexport_targets)
+                        .with_graph_only_stubs(graph_only_stubs);
                     // A recorded constructor callee outranks the class's
                     // aggregate verdict here too, or the error is gone before
                     // `finalize_resolution` ever sees it.
@@ -1035,6 +1039,7 @@ impl LibraryCache {
             class_bases: &class_bases,
             constructor_callees: &constructor_callees,
             reexport_targets: &reexport_targets,
+            graph_only_stubs,
         };
         self.apply_class_creations(&ctx, &class_metaclasses);
         self.apply_subclass_registrations(&class_bases, unknown_class_creations, |base| {

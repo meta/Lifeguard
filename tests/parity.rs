@@ -24,12 +24,14 @@ mod tests {
     use lifeguard::test_lib::PathRun;
     use lifeguard::test_lib::Shards;
     use lifeguard::test_lib::assert_analyses_agree;
+    use lifeguard::test_lib::assert_failing;
     use lifeguard::test_lib::assert_passing;
     use lifeguard::test_lib::assert_paths_agree;
     use lifeguard::test_lib::assert_paths_agree_sharded;
     use lifeguard::test_lib::assert_paths_agree_sharded_with_options;
     use lifeguard::test_lib::partition_modules;
     use lifeguard::test_lib::path_differences;
+    use lifeguard::test_lib::run_incremental_analysis;
     use lifeguard::test_lib::run_incremental_analysis_on_groups;
     use lifeguard::test_lib::run_lifeguard_analysis;
     use lifeguard::test_lib::run_whole_program_path;
@@ -747,6 +749,30 @@ mod tests {
             from cyc_a import thing
         "#;
         assert_paths_agree_sharded(&[("cyc_a", cyc_a), ("cyc_b", cyc_b), ("app", app)]);
+    }
+
+    /// A bundled stub and a source-DB `.pyi` are both in the merge, so a call
+    /// re-exported from either keeps its verdict rather than reading as bodiless.
+    #[test]
+    fn call_through_a_re_export_of_a_stub_stays_unsafe() {
+        let modules = vec![
+            ("ext", "def f() -> None: ..."),
+            ("hop", "from ext import f\nfrom os import chdir"),
+            ("app_ext", "import hop\nhop.f()"),
+            ("app_os", "import hop\nhop.chdir('/')"),
+        ];
+        let fixture = ParityFixture::new(&modules).with_stubs(&["ext"]);
+        let options = verbose_test_options();
+        assert_failing(
+            run_whole_program_path(fixture, &options).analysis(),
+            vec!["app_ext", "app_os"],
+        );
+        for count in 1..=4 {
+            assert_failing(
+                run_incremental_analysis(fixture, Shards::new(count), &options).analysis(),
+                vec!["app_ext", "app_os"],
+            );
+        }
     }
 
     #[test]

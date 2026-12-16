@@ -108,6 +108,9 @@ pub(crate) struct SafetyResolver<'a> {
     /// Re-export alias -> what it imports, so a decorator named through an alias
     /// is checked where its nested functions are defined.
     reexport_targets: Option<&'a ReExportTargets<'a>>,
+    /// Bundled stubs injected into the merge for their import graph only: present,
+    /// but carrying no verdicts, so a missing verdict there says nothing.
+    graph_only_stubs: Option<&'a AHashSet<ModuleName>>,
 }
 
 /// `(module, attr)` a module re-exports -> the `(module, attr)` it imports.
@@ -128,6 +131,7 @@ impl<'a> SafetyResolver<'a> {
             constructor_callees: None,
             mro_modules: None,
             reexport_targets: None,
+            graph_only_stubs: None,
         }
     }
 
@@ -146,6 +150,7 @@ impl<'a> SafetyResolver<'a> {
             constructor_callees: None,
             mro_modules: None,
             reexport_targets: None,
+            graph_only_stubs: None,
         }
     }
 
@@ -180,6 +185,11 @@ impl<'a> SafetyResolver<'a> {
 
     pub(crate) fn with_reexport_targets(mut self, targets: &'a ReExportTargets<'a>) -> Self {
         self.reexport_targets = Some(targets);
+        self
+    }
+
+    pub(crate) fn with_graph_only_stubs(mut self, stubs: &'a AHashSet<ModuleName>) -> Self {
+        self.graph_only_stubs = Some(stubs);
         self
     }
 
@@ -273,7 +283,11 @@ impl<'a> SafetyResolver<'a> {
         written: (ModuleName, &str),
         target: (ModuleName, &str),
     ) -> bool {
-        target != written && !self.is_reexport(target.0, target.1)
+        target != written
+            && !self.is_reexport(target.0, target.1)
+            && !self
+                .graph_only_stubs
+                .is_some_and(|stubs| stubs.contains(&target.0))
     }
 
     /// Whether a plain function call is found and verified `Safe`.
