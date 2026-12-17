@@ -6,8 +6,8 @@
 
 """Sync the bundled stdlib stubs with pyrefly's typeshed, keeping Lifeguard's effects.
 
-Lifeguard follows the typeshed pyrefly bundles (`fbcode/pyrefly/crates/
-pyrefly_bundled/third_party/typeshed`, which adds docstrings to upstream).
+Lifeguard follows the typeshed pyrefly bundles (`crates/pyrefly_bundled/
+third_party/typeshed` in pyrefly, which adds docstrings to upstream).
 `stubs/typeshed_metadata.json` records the typeshed commit the stubs were last
 synced to. Each stub is three-way merged: the recorded commit is the base, the
 new commit is theirs and the Lifeguard stub is ours, so Lifeguard's effect
@@ -16,43 +16,41 @@ Where the merge conflicts, the stub is rebuilt from the new typeshed text and
 every effect body is moved to the definition with the same qualified name;
 whatever cannot be placed is reported for a manual edit.
 
-In an fbsource checkout, with no arguments, it syncs to the commit pyrefly bundles
-now, reading both snapshots from source control:
+With no arguments it syncs to the commit pyrefly bundles now, reading both
+snapshots from pyrefly's history: the `pyrefly` git submodule in an open-source
+checkout (it needs full history: `git -C pyrefly fetch --unshallow`), or fbsource:
 
-    fbpython resources/scripts/sync_typeshed.py [--commit <typeshed sha>]
+    resources/scripts/sync_typeshed.py [--commit <typeshed sha>]
 
-Elsewhere, pass both snapshots as directories (each pyrefly's `typeshed/stdlib`):
+Or pass both snapshots as directories (each pyrefly's `typeshed/stdlib`):
 
     resources/scripts/sync_typeshed.py --commit <sha> --base-dir <dir> --new-dir <dir>
 
-Needs `git` on PATH for `git merge-file`, and `sl` for the fbsource mode.
+Needs `git` on PATH, and `sl` in fbsource.
 """
 
 import argparse
 import ast
 import filecmp
+import io
 import json
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 Branch = tuple[tuple[str, ...], ...]
 
-LIFEGUARD_STUBS = Path("fbcode/safer_lazy_imports/lifeguard/resources/stubs")
-PYREFLY = Path("fbcode/pyrefly/crates/pyrefly_bundled/third_party")
-PYREFLY_METADATA = PYREFLY / "typeshed_metadata.json"
-PYREFLY_STDLIB = PYREFLY / "typeshed" / "stdlib"
-
-
-def sl(root: Path, *args: str) -> str:
-    return subprocess.run(
-        ["sl", *args], cwd=root, check=True, capture_output=True, text=True
-    ).stdout
+LIFEGUARD = Path(__file__).resolve().parent.parent.parent
+FBSOURCE_LIFEGUARD = Path("fbcode/safer_lazy_imports/lifeguard")
+FBSOURCE_PYREFLY = Path("fbcode/pyrefly")
+BUNDLED = Path("crates/pyrefly_bundled/third_party")
 
 
 def pyrefly_commit(metadata: str) -> str:
@@ -61,16 +59,76 @@ def pyrefly_commit(metadata: str) -> str:
     return match.group(0)
 
 
-def pyrefly_snapshot(root: Path, commit: str, dest: Path) -> Path:
-    """pyrefly's bundled typeshed stdlib at `commit`, from source control history."""
-    if pyrefly_commit((root / PYREFLY_METADATA).read_text()) == commit:
-        return root / PYREFLY_STDLIB
-    for revision in sl(root, "log", "-T", "{node}\n", str(PYREFLY_METADATA)).split():
-        if pyrefly_commit(sl(root, "cat", "-r", revision, str(PYREFLY_METADATA))) != commit:
-            continue
-        sl(root, "archive", "-r", revision, "-I", f"{PYREFLY_STDLIB}/**", str(dest))
-        return dest / PYREFLY_STDLIB
-    sys.exit(f"pyrefly never bundled typeshed {commit}")
+@dataclass(frozen=True)
+class PyreflyHistory:
+    """pyrefly's source history: the open-source `pyrefly` git submodule, or fbsource."""
+
+    repo: Path
+    """Where commands run: the submodule, or the fbsource root."""
+    prefix: Path
+    """pyrefly's root inside `repo`."""
+    git: bool
+
+    @property
+    def metadata(self) -> Path:
+        return self.prefix / BUNDLED / "typeshed_metadata.json"
+
+    @property
+    def stdlib(self) -> Path:
+        return self.prefix / BUNDLED / "typeshed" / "stdlib"
+
+    def run(self, *args: str) -> bytes:
+        tool = "git" if self.git else "sl"
+        return subprocess.run([tool, *args], cwd=self.repo, check=True, capture_output=True).stdout
+
+    def current_commit(self) -> str:
+        return pyrefly_commit((self.repo / self.metadata).read_text())
+
+    def revisions(self) -> list[str]:
+        """The revisions that changed pyrefly's typeshed metadata, newest first."""
+        metadata = str(self.metadata)
+        if self.git:
+            out = self.run("log", "--format=%H", "--", metadata)
+        else:
+            out = self.run("log", "-T", "{node}\n", metadata)
+        return [r.decode() for r in out.split()]
+
+    def commit_at(self, revision: str) -> str:
+        """The typeshed commit pyrefly bundled at `revision`."""
+        metadata = str(self.metadata)
+        show = ("show", f"{revision}:{metadata}") if self.git else ("cat", "-r", revision, metadata)
+        return pyrefly_commit(self.run(*show).decode())
+
+    def snapshot(self, commit: str, dest: Path) -> Path:
+        """pyrefly's bundled typeshed stdlib at `commit`."""
+        if self.current_commit() == commit:
+            return self.repo / self.stdlib
+        for revision in self.revisions():
+            if self.commit_at(revision) != commit:
+                continue
+            if self.git:
+                archive = self.run("archive", revision, str(self.stdlib))
+                with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+                    tar.extractall(dest, filter="data")
+            else:
+                self.run("archive", "-r", revision, "-I", f"{self.stdlib}/**", str(dest))
+            return dest / self.stdlib
+        hint = " (a shallow submodule? `git -C pyrefly fetch --unshallow`)" if self.git else ""
+        sys.exit(f"pyrefly's history never bundles typeshed {commit}{hint}")
+
+
+def find_pyrefly() -> PyreflyHistory:
+    submodule = LIFEGUARD / "pyrefly"
+    if (submodule / ".git").exists():
+        return PyreflyHistory(submodule, Path(), git=True)
+    if submodule.is_dir():
+        # The open-source checkout has the directory; `git clone` leaves it empty.
+        sys.exit(
+            "pyrefly/ is an uninitialized submodule: run "
+            "`git submodule update --init pyrefly`, then `git -C pyrefly fetch --unshallow`"
+        )
+    root = subprocess.run(["sl", "root"], check=True, capture_output=True, text=True)
+    return PyreflyHistory(Path(root.stdout.strip()), FBSOURCE_PYREFLY, git=False)
 
 
 def stub_files(root: Path) -> set[str]:
@@ -291,27 +349,28 @@ def main() -> None:
     local = args.base_dir is not None or args.new_dir is not None
     if local and not (args.base_dir and args.new_dir and args.commit):
         parser.error("--base-dir and --new-dir go together, with --commit")
-    root = None if local else Path(sl(Path.cwd(), "root").strip())
-    stubs = Path(__file__).resolve().parent.parent / "stubs"
+    pyrefly = None if local else find_pyrefly()
+    stubs = LIFEGUARD / "resources" / "stubs"
     if not stubs.is_dir():
-        assert root, "outside fbsource the script runs from its own checkout"
-        stubs = root / LIFEGUARD_STUBS
+        # A `buck2 run` copy sits outside the checkout.
+        assert pyrefly and not pyrefly.git, "the script runs from its own checkout"
+        stubs = pyrefly.repo / FBSOURCE_LIFEGUARD / "resources" / "stubs"
     metadata_path = stubs / "typeshed_metadata.json"
     metadata = json.loads(metadata_path.read_text())
     commit = args.commit
     if commit is not None and not re.fullmatch(r"[0-9a-f]{40}", commit):
         parser.error("--commit takes a full 40-character typeshed commit hash")
     if commit is None:
-        assert root, "local mode requires --commit"
-        commit = pyrefly_commit((root / PYREFLY_METADATA).read_text())
+        assert pyrefly, "local mode requires --commit"
+        commit = pyrefly.current_commit()
     if commit == metadata["commit"]:
         print(f"Already synced to typeshed {commit}.")
         return
 
     with tempfile.TemporaryDirectory() as tmp:
-        if root:
-            base_dir = pyrefly_snapshot(root, metadata["commit"], Path(tmp, "base"))
-            new_dir = pyrefly_snapshot(root, commit, Path(tmp, "new"))
+        if pyrefly:
+            base_dir = pyrefly.snapshot(metadata["commit"], Path(tmp, "base"))
+            new_dir = pyrefly.snapshot(commit, Path(tmp, "new"))
         else:
             base_dir, new_dir = args.base_dir, args.new_dir
         report = sync(stubs / "stdlib", base_dir, new_dir)
