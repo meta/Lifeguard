@@ -887,6 +887,8 @@ impl<'a> SourceAnalyzer<'a> {
             return;
         }
 
+        self.check_indirect_exec(func, args, range, output);
+
         if let Some(fname) = self.super_call_method(func) {
             let data = call_data.into_effect_data();
             let eff = Effect::with_data(EffectKind::SuperMethodCall, fname, range, data);
@@ -934,6 +936,74 @@ impl<'a> SourceAnalyzer<'a> {
         };
         let eff = Effect::with_data(kind, fname, range, data);
         self.add_effect(eff, output);
+    }
+
+    /// `exec` or `eval` called by another spelling: through an alias (`e = exec`), the
+    /// `builtins` module, or `getattr(builtins, "exec")`.
+    fn check_indirect_exec(
+        &self,
+        func: &Expr,
+        args: Option<&Arguments>,
+        range: TextRange,
+        output: &mut ModuleEffects,
+    ) {
+        let Some(builtin) = self.indirect_builtin(func) else {
+            return;
+        };
+        let fname = ModuleName::builtins().append(&builtin);
+        match builtin.as_str() {
+            "exec" => self.add_effect(Effect::new(EffectKind::ExecCall, fname, range), output),
+            "eval" => self.check_eval(args, fname, range, output),
+            _ => {}
+        }
+    }
+
+    /// The builtin `func` names when it is not spelled as the builtin's own name.
+    fn indirect_builtin(&self, func: &Expr) -> Option<Name> {
+        let target = match self.literal_getattr(func) {
+            Some((obj, attr)) => self.qualified_name(obj)?.append_str(attr),
+            None => {
+                let res = self.info.resolve(&self.cursor, func)?;
+                if res.scope == ModuleName::builtins() {
+                    return None;
+                }
+                if func.is_name_expr()
+                    && let Some(Alias::Local(scope, name)) =
+                        self.info.bindings.lookup_alias(&res.scope, &res.name)
+                    && *scope == ModuleName::builtins()
+                {
+                    return Some(name.clone());
+                }
+                self.import_qualified_name(&res, func)?
+            }
+        };
+        let (module, name) = target.split_attr()?;
+        (module == ModuleName::builtins()).then_some(name)
+    }
+
+    /// `getattr(obj, "attr")` with a literal name, whose `getattr` is the builtin.
+    fn literal_getattr<'e>(&self, expr: &'e Expr) -> Option<(&'e Expr, &'e str)> {
+        let Expr::Call(call) = expr else {
+            return None;
+        };
+        let Expr::Name(func) = call.func.as_ref() else {
+            return None;
+        };
+        let [obj, Expr::StringLiteral(attr), ..] = &call.arguments.args[..] else {
+            return None;
+        };
+        let is_builtin = func.id.as_str() == "getattr"
+            && self
+                .info
+                .resolve(&self.cursor, &call.func)
+                .is_none_or(|res| res.scope == ModuleName::builtins());
+        is_builtin.then(|| (obj, attr.value.to_str()))
+    }
+
+    /// The qualified name `expr` refers to through an import binding or an alias of one.
+    fn qualified_name(&self, expr: &Expr) -> Option<ModuleName> {
+        let res = self.info.resolve(&self.cursor, expr)?;
+        self.import_qualified_name(&res, expr)
     }
 
     /// A method called on the result of another call (`Widget().render()`,

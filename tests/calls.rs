@@ -249,6 +249,57 @@ def f(x):
     }
 
     #[test]
+    fn test_exec_through_alias() {
+        let code = r#"
+def f():
+    e = exec
+    e("import foo")  # E: exec-call
+    v = eval
+    v(f)  # E: exec-call
+"#;
+        check(code);
+    }
+
+    #[test]
+    fn test_exec_through_builtins_module() {
+        let code = r#"
+import builtins
+from builtins import exec as ex
+b = builtins
+
+def f():
+    builtins.exec("import foo")  # E: exec-call
+    b.exec("import foo")  # E: exec-call
+    ex("import foo")  # E: exec-call
+    builtins.eval(f)  # E: exec-call
+"#;
+        check(code);
+    }
+
+    #[test]
+    fn test_exec_through_getattr() {
+        let code = r#"
+import builtins
+
+def f():
+    getattr(builtins, "exec")("import foo")  # E: exec-call
+"#;
+        check(code);
+    }
+
+    #[test]
+    fn test_exec_named_attribute_is_not_builtin() {
+        let code = r#"
+import foo
+
+def f():
+    foo.exec("import bar")
+    getattr(foo, "exec")("import bar")
+"#;
+        check(code);
+    }
+
+    #[test]
     fn test_method_call_effects() {
         let code1 = r#"
             class C:

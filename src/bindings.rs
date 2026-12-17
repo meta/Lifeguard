@@ -457,6 +457,12 @@ impl<'a, 'b> AliasTableBuilder<'a, 'b> {
                     self.add_alias(name, Alias::Local(res.scope, res.name));
                 }
             }
+        } else if let Expr::Name(rhs_name) = rhs {
+            // A name bound nowhere in the module is a builtin.
+            self.add_alias(
+                name,
+                Alias::Local(ModuleName::builtins(), rhs_name.id.clone()),
+            );
         }
     }
 
