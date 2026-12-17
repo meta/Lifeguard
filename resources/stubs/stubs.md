@@ -10,6 +10,24 @@ name. Type signatures are ignored, and overloads are merged into a single
 function definition. In particular, we do not use the annotated return type,
 which might lead to unexpected "unknown method call" errors.
 
+Stubs are read at the analyzed Python version (`--python-version`): definitions
+under `if sys.version_info >= (3, 15):` exist only when analyzing 3.15 or later.
+
+## Syncing with typeshed
+
+The `stdlib` stubs follow the typeshed pyrefly bundles
+(`crates/pyrefly_bundled/third_party/typeshed` in pyrefly), and
+`typeshed_metadata.json` records the commit they were last synced to. After
+pyrefly updates its copy, run `resources/scripts/sync_typeshed.py`; in an
+open-source checkout it reads the `pyrefly` submodule, which needs full history
+(`git -C pyrefly fetch --unshallow`). It three-way merges each stub against the
+recorded commit, so effect annotations and Lifeguard-only definitions survive
+wherever typeshed left those lines alone. It lists the files it had to rebuild
+from the new typeshed text, whose Lifeguard-only definitions need checking by
+hand, and any effect left without a matching definition. New typeshed
+definitions arrive with bare `...` bodies, which count as unknown, so annotate
+the ones that matter.
+
 ## Third party code
 
 In addition to the builtins and stdlib, we have stubs for a few projects under

@@ -150,7 +150,7 @@ it means carrying guard-derived edges in the cache for the reduce to drop.
 - `source_map.rs` - Buck source DB loading, parallel AST parsing with rayon
 - `class.rs` - Class metadata extraction
 - `exports.rs` - Module export detection
-- `stubs.rs` - Bundled stub file support
+- `stubs.rs` - Bundled stub file support, analyzed at the selected Python version
 - `output.rs` - `LifeGuardOutput` JSON shape and serialization, declares the `output/` submodules
 - `output/policy.rs` - `LifeGuardAnalysis` construction: classification plus the lazy-eligibility policy
 - `output/diagnostics.rs` - Pass/fail summary report and the verbose per-module writer
