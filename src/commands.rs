@@ -10,11 +10,15 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 
 use anyhow::Result;
 use clap::ValueEnum;
 use serde::Serialize;
 use tracing::warn;
+
+use crate::runner::AST_WORKER_STACK_SIZE;
+use crate::runner::GLOBAL_POOL_HAS_AST_STACKS;
 
 pub mod analyze;
 pub mod analyze_binary;
@@ -40,18 +44,17 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     Ok(writer.flush()?)
 }
 
-/// Build the global rayon pool with `threads` workers, before any parallel work.
+/// Build the global rayon pool with `threads` workers and stacks deep enough for the AST
+/// passes, before any parallel work.
 pub(crate) fn install_rayon_pool(threads: usize) {
-    // An explicit `RAYON_NUM_THREADS` wins. Building the pool here would override
-    // it, which silently leaves a benchmark measuring whatever width the host has.
-    if std::env::var_os("RAYON_NUM_THREADS").is_some() {
-        return;
+    let mut builder = rayon::ThreadPoolBuilder::new().stack_size(AST_WORKER_STACK_SIZE);
+    // An explicit `RAYON_NUM_THREADS` wins: rayon reads it when no width is set.
+    if std::env::var_os("RAYON_NUM_THREADS").is_none() {
+        builder = builder.num_threads(threads);
     }
-    if let Err(e) = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build_global()
-    {
-        warn!("could not size the rayon pool to {threads} threads: {e}");
+    match builder.build_global() {
+        Ok(()) => GLOBAL_POOL_HAS_AST_STACKS.store(true, Ordering::Relaxed),
+        Err(e) => warn!("could not size the rayon pool to {threads} threads: {e}"),
     }
 }
 

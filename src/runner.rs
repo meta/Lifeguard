@@ -9,6 +9,8 @@
 
 use std::io::BufWriter;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use anyhow::Result;
 use pyrefly_python::module_name::ModuleName;
@@ -190,16 +192,26 @@ fn run_local_pipeline(
     options: &Options,
     pruned_main_module: Option<ModuleName>,
 ) -> Result<WholeProgramFacts> {
-    let pool = rayon::ThreadPoolBuilder::new()
+    let passes = || run_ast_passes(src_map, root_dir, mode, options, pruned_main_module);
+    if GLOBAL_POOL_HAS_AST_STACKS.load(Ordering::Relaxed) {
+        // `scope` runs its body on a worker, so the sequential parts get the deep stack too.
+        return rayon::scope(|_| passes());
+    }
+    // Each worker of a second pool adds allocator memory, so only callers that did not size
+    // the global pool -- library users and tests -- pay for it.
+    rayon::ThreadPoolBuilder::new()
         .num_threads(rayon::current_num_threads())
         .stack_size(AST_WORKER_STACK_SIZE)
-        .build()?;
-    pool.install(|| run_ast_passes(src_map, root_dir, mode, options, pruned_main_module))
+        .build()?
+        .install(passes)
 }
 
 /// AST passes recurse once per nesting level: on rayon's default 2 MiB stack an 8,000-term
 /// `+` chain, which CPython compiles, overflows. Only touched pages are committed.
-const AST_WORKER_STACK_SIZE: usize = 32 << 20;
+pub(crate) const AST_WORKER_STACK_SIZE: usize = 32 << 20;
+
+/// Set once the global rayon pool is built with `AST_WORKER_STACK_SIZE` stacks.
+pub(crate) static GLOBAL_POOL_HAS_AST_STACKS: AtomicBool = AtomicBool::new(false);
 
 fn run_ast_passes(
     src_map: SourceMap,
