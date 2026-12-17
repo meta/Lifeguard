@@ -180,6 +180,9 @@ const SAFE_FUNCTIONS_ARRAY: &[&str] = &[
     "feed_ranking_infra.vanguard.logtools.log_return_value",
     // Native factory stores the two argument strings in a fresh Identity object.
     "infrasec.AclCheckingModule.IdentityUtil.makeIdentity",
+    // Both `@no_grad` and `@no_grad()` return a functools.wraps closure from
+    // `context_decorator`; grad mode is only toggled when the wrapper is called.
+    "torch.autograd.grad_mode.no_grad",
 ];
 
 /// Copy of SAFE_FUNCTIONS_ARRAY as a global set for faster searching.
@@ -239,6 +242,30 @@ IdentityUtil.lookupIdentity("SERVICE_IDENTITY", "server")  # E: unsafe-function-
             lazy_import("foo")
         "#;
         check_all(vec![("code", code), ("libfb.py", libfb)]);
+    }
+
+    #[test]
+    fn test_torch_no_grad_decorator() {
+        let grad_mode = r#"
+            class no_grad:
+                def __init__(self, orig_func=None):
+                    raise ValueError()
+        "#;
+        let code = r#"
+            from torch.autograd.grad_mode import no_grad
+
+            @no_grad
+            def f():
+                pass
+
+            @no_grad()
+            def g():
+                pass
+        "#;
+        check_all(vec![
+            ("code", code),
+            ("torch.autograd.grad_mode", grad_mode),
+        ]);
     }
 
     #[test]
