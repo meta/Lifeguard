@@ -40,6 +40,8 @@ exec(config_code)  # Static analysis cannot reason about this
 
 **Trigger**: A subscript access (`sys.modules["x"]`) or method call (`sys.modules.setdefault(...)`, `sys.modules.pop(...)`) on `sys.modules` at any scope, subject to the read exceptions below.
 
+`sys.modules` is recognized however it is spelled: through `from sys import modules`, an alias of `sys` (`import sys as s`, `s = sys`), `getattr(sys, "modules")` when indexed or a method is called on it (bound on its own it stays safe), `vars(sys)["modules"]`, `sys.__dict__["modules"]` or `importlib.import_module("sys").modules`.
+
 For subscript reads with a literal string key, the analyzer suppresses this
 effect when the key names the current module, one of its parent packages, or
 `__main__`, `builtins`, or `sys`. It also suppresses the effect when an enclosing
