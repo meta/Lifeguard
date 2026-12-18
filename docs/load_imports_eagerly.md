@@ -24,7 +24,7 @@ class ResourceHandler:
 
 ### 2. Exec Calls
 
-**Trigger**: A call to the `exec()` builtin anywhere in the module.
+**Trigger**: A call to the `exec()` builtin anywhere in the module, or to `eval()` with anything but a string literal. Spellings that name the builtin indirectly count too: a local alias (`e = exec`), the `builtins` module (`builtins.exec`, `from builtins import exec as run`, `b = builtins; b.exec`) and `getattr(builtins, "exec")`.
 
 **Why this may be unsafe**: `exec()` executes arbitrary code at runtime, which negates the guarantees of static analysis. The analyzer cannot determine what side effects the executed code might have, so the entire module is conservatively added to the LOAD_IMPORTS_EAGERLY set.
 Note that this applies to **all** scopes (not just module-level), so an `exec()` call inside a nested function still triggers eager loading.
