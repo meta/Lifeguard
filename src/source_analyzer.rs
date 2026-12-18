@@ -986,18 +986,20 @@ impl<'a> SourceAnalyzer<'a> {
         let Expr::Call(call) = expr else {
             return None;
         };
-        let Expr::Name(func) = call.func.as_ref() else {
-            return None;
-        };
         let [obj, Expr::StringLiteral(attr), ..] = &call.arguments.args[..] else {
             return None;
         };
-        let is_builtin = func.id.as_str() == "getattr"
+        self.calls_builtin(call, "getattr")
+            .then(|| (obj, attr.value.to_str()))
+    }
+
+    /// Whether `call` calls the builtin `name`, not a binding of the module's that shadows it.
+    fn calls_builtin(&self, call: &ExprCall, name: &str) -> bool {
+        matches!(call.func.as_ref(), Expr::Name(func) if func.id.as_str() == name)
             && self
                 .info
                 .resolve(&self.cursor, &call.func)
-                .is_none_or(|res| res.scope == ModuleName::builtins());
-        is_builtin.then(|| (obj, attr.value.to_str()))
+                .is_none_or(|res| res.scope == ModuleName::builtins())
     }
 
     /// The qualified name `expr` refers to through an import binding or an alias of one.
@@ -1450,11 +1452,53 @@ impl<'a> SourceAnalyzer<'a> {
                         .is_some_and(|target| target.as_str() == "sys.modules")
                 });
         }
-        modules_attr_receiver(expr)
-            .and_then(|value| {
-                let res = self.info.resolve(&self.cursor, value)?;
-                self.import_qualified_name(&res, value)
-            })
+        self.sys_modules_receiver(expr)
+            .is_some_and(|value| self.is_sys_module(value))
+    }
+
+    /// [`Self::is_sys_modules_access`], or `getattr(sys, "modules")` indexed or with a
+    /// method called on it; bound or passed on its own, the getattr read stays safe.
+    fn is_sys_modules_receiver(&self, expr: &Expr) -> bool {
+        self.is_sys_modules_access(expr)
+            || self
+                .literal_getattr(expr)
+                .is_some_and(|(obj, attr)| attr == "modules" && self.is_sys_module(obj))
+    }
+
+    /// The object whose `modules` attribute `expr` reads: `m.modules`, `vars(m)["modules"]`
+    /// or `m.__dict__["modules"]`.
+    fn sys_modules_receiver<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
+        if let Some(value) = modules_attr_receiver(expr) {
+            return Some(value);
+        }
+        let Expr::Subscript(subscript) = expr else {
+            return None;
+        };
+        let Expr::StringLiteral(key) = subscript.slice.as_ref() else {
+            return None;
+        };
+        if key.value.to_str() != "modules" {
+            return None;
+        }
+        match subscript.value.as_ref() {
+            Expr::Attribute(attr) if attr.attr.as_str() == "__dict__" => Some(&attr.value),
+            Expr::Call(call) if self.calls_builtin(call, "vars") => call.arguments.args.first(),
+            _ => None,
+        }
+    }
+
+    /// `sys` through an import binding, an alias of one, or `importlib.import_module("sys")`.
+    fn is_sys_module(&self, value: &Expr) -> bool {
+        if let Expr::Call(call) = value {
+            let import_module_state = get_import_module_state_from_def(
+                &self.info.definitions.definitions,
+                &self.cursor.scope(),
+            );
+            return import_module_state
+                .match_call(call)
+                .is_some_and(|module| module.as_str() == "sys");
+        }
+        self.qualified_name(value)
             .is_some_and(|target| target.as_str() == "sys")
     }
 
@@ -1535,7 +1579,7 @@ impl<'a> SourceAnalyzer<'a> {
         range: TextRange,
         output: &mut ModuleEffects,
     ) -> bool {
-        if !self.is_sys_modules_access(&func.value) {
+        if !self.is_sys_modules_receiver(&func.value) {
             return false;
         }
         let kind = if WHOLE_DICT_METHODS.contains(&func.attr.as_str()) {
@@ -1553,7 +1597,7 @@ impl<'a> SourceAnalyzer<'a> {
         range: TextRange,
         output: &mut ModuleEffects,
     ) -> bool {
-        if self.is_sys_modules_access(expr) {
+        if self.is_sys_modules_receiver(expr) {
             self.add_sys_modules_effect(EffectKind::SysModulesAccess, range, output);
             return true;
         }
@@ -1579,7 +1623,7 @@ impl<'a> SourceAnalyzer<'a> {
     }
 
     fn check_subscript(&self, e: &ExprSubscript, output: &mut ModuleEffects) {
-        if self.is_sys_modules_access(&e.value) {
+        if self.is_sys_modules_receiver(&e.value) {
             if !self.sys_modules_read_likely_safe(e) {
                 self.add_sys_modules_effect(EffectKind::SysModulesAccess, e.range(), output);
             }

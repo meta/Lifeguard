@@ -527,4 +527,37 @@ def probe():
         "#;
         check(code);
     }
+
+    #[test]
+    fn test_access_through_literal_getattr() {
+        let code = r#"
+            import other
+            import sys
+            getattr(sys, "modules")["x"] = 1 # E: sys-modules-access
+            getattr(sys, "modules").pop("y") # E: sys-modules-access
+            getattr(other, "modules")["x"] = 1
+        "#;
+        check(code);
+    }
+
+    #[test]
+    fn test_access_through_module_namespace_dict() {
+        let code = r#"
+            import sys
+            vars(sys)["modules"]["x"] = 1 # E: sys-modules-access
+            sys.__dict__["modules"]["y"] = 1 # E: sys-modules-access
+            path = vars(sys)["path"]
+        "#;
+        check(code);
+    }
+
+    #[test]
+    fn test_access_through_import_module() {
+        let code = r#"
+            import importlib
+            importlib.import_module("sys").modules["x"] = 1 # E: sys-modules-access
+            importlib.import_module("os").modules["x"] = 1
+        "#;
+        check(code);
+    }
 }

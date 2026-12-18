@@ -169,6 +169,8 @@ B("hi")
         let code = r#"
 import sys
 a = getattr(sys, "modules")
+getattr(sys, "modules")["x"] = 1  # E: sys-modules-access
+getattr(sys, "modules").pop("y")  # E: sys-modules-access
 setattr(sys, "modules", {})# E: imported-module-assignment
 delattr(sys, "modules")  # E: prohibited-call
 "#;
