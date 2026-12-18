@@ -81,6 +81,7 @@ class OverloadMerger(cst.CSTTransformer):
                 out.extend(merged)
                 i = j
             else:
+                # pyrefly: ignore [bad-argument-type]
                 out.append(stmt)
                 i += 1
 
