@@ -228,8 +228,6 @@ class C:
             ("sp/a/b/__init__.py", ""),
             ("sp/a/b/c.py", ""),
             ("sp/side_a.py", ""),
-            // A namespace package level has no `__init__` to add.
-            ("sp/ns/inner/mod.py", ""),
         ]);
         let proj = tmp.path().join("proj");
         let sp = tmp.path().join("sp");
@@ -244,6 +242,24 @@ class C:
                 "a/b/c.py",
                 "side_a.py",
             ]),
+        );
+    }
+
+    #[test]
+    fn test_follows_ancestors_across_a_namespace_package() {
+        let tmp = populate_temp_dir(&[
+            ("proj/main.py", "import a.ns.c\n"),
+            ("sp/a/__init__.py", "import side_a\n"),
+            ("sp/a/ns/c.py", ""),
+            ("sp/side_a.py", ""),
+        ]);
+        let proj = tmp.path().join("proj");
+        let sp = tmp.path().join("sp");
+
+        let (build_map, _) = build_source_db(&proj, Some(&sp), default_python_version()).unwrap();
+        assert_eq!(
+            keys(&build_map),
+            BTreeSet::from(["main.py", "a/__init__.py", "a/ns/c.py", "side_a.py"]),
         );
     }
 
