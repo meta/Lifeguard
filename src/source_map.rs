@@ -5,6 +5,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::Read;
@@ -73,16 +74,16 @@ impl SourceBacking {
 
 type SourceInfoMap = HashMap<ModuleName, SourceInfo, ahash::RandomState>;
 
-pub enum AstResult {
-    Ok(ParsedModule),
+pub enum AstResult<T = ParsedModule> {
+    Ok(T),
     ParserError(anyhow::Error),
 }
 
-impl AstResult {
+impl<T: Borrow<ParsedModule>> AstResult<T> {
     /// Returns a reference to the ParsedModule if this is Ok, otherwise an error.
     pub fn as_parsed(&self) -> Result<&ParsedModule> {
         match self {
-            AstResult::Ok(parsed) => Ok(parsed),
+            AstResult::Ok(parsed) => Ok(parsed.borrow()),
             AstResult::ParserError(e) => Err(anyhow!("Parser error: {}", e)),
         }
     }
@@ -385,6 +386,11 @@ fn make_source_info_map(
 /// Both production (disk-backed) and test (in-memory) pipelines implement this trait,
 /// so the same analysis functions work for both.
 pub trait ModuleProvider: Sync {
+    /// File-backed providers own each parse; in-memory fixtures can lend a cached AST.
+    type Parsed<'a>: Borrow<ParsedModule>
+    where
+        Self: 'a;
+
     fn module_names_iter(&self) -> impl Iterator<Item = &ModuleName>;
     fn module_names_par_iter(&self) -> impl ParallelIterator<Item = &ModuleName>;
     fn module_names(&self) -> Vec<ModuleName> {
@@ -394,9 +400,9 @@ pub trait ModuleProvider: Sync {
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
-    fn parse(&self, name: &ModuleName) -> Option<AstResult>;
+    fn parse(&self, name: &ModuleName) -> Option<AstResult<Self::Parsed<'_>>>;
     /// Imports and bindings may come from source even when effects come from a stub.
-    fn parse_topology(&self, name: &ModuleName) -> Option<AstResult> {
+    fn parse_topology(&self, name: &ModuleName) -> Option<AstResult<Self::Parsed<'_>>> {
         self.parse(name)
     }
     fn is_stub(&self, name: &ModuleName) -> bool;
@@ -485,6 +491,8 @@ pub(crate) fn bundled_stub_sources(python_version: PythonVersion) -> Sources {
 }
 
 impl ModuleProvider for Sources {
+    type Parsed<'a> = ParsedModule;
+
     fn module_names_iter(&self) -> impl Iterator<Item = &ModuleName> {
         self.info_map.keys()
     }

@@ -12,6 +12,11 @@
 //! reduce rebuilds it from the bundled sources because the stubs depend only
 //! on the Python version shared by the caches.
 
+use std::sync::Arc;
+use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+
 use pyrefly_python::module_name::ModuleName;
 
 use crate::cache::artifact::CachedModule;
@@ -20,11 +25,21 @@ use crate::cache::artifact::LibraryCache;
 use crate::cache::artifact::graph_edge_sets;
 use crate::cache::main_guard::MainGuardFacts;
 use crate::config::AnalysisConfig;
+use crate::hasher::AHashMap;
 use crate::hasher::AHashSet;
 use crate::hasher::HashSetExt;
 use crate::imports::ImportGraph;
 use crate::pyrefly::sys_info::PythonVersion;
 use crate::source_map::bundled_stub_sources;
+
+/// A version's bundled graph is independent of the caches being reduced. The map
+/// lock only guards the lookup, so one version's build never blocks another's.
+fn bundled_stub_graph(version: PythonVersion) -> Arc<OnceLock<ImportGraph>> {
+    type Graphs = AHashMap<PythonVersion, Arc<OnceLock<ImportGraph>>>;
+    static GRAPHS: LazyLock<Mutex<Graphs>> = LazyLock::new(|| Mutex::new(Graphs::default()));
+    let mut graphs = GRAPHS.lock().unwrap_or_else(|err| err.into_inner());
+    Arc::clone(graphs.entry(version).or_default())
+}
 
 impl LibraryCache {
     /// Inject the bundled stdlib stubs as graph-only nodes so the merged graph
@@ -35,9 +50,12 @@ impl LibraryCache {
         &mut self,
         python_version: PythonVersion,
     ) -> AHashSet<ModuleName> {
-        let sources = bundled_stub_sources(python_version);
-        let config = AnalysisConfig::with_python_version(python_version, None);
-        let graph = ImportGraph::make(&sources, &config);
+        let graph = bundled_stub_graph(python_version);
+        let graph = graph.get_or_init(|| {
+            let sources = bundled_stub_sources(python_version);
+            let config = AnalysisConfig::with_python_version(python_version, None);
+            ImportGraph::make(&sources, &config)
+        });
 
         let existing: AHashSet<ModuleName> = self.modules.iter().map(|m| m.name).collect();
         let mut added = AHashSet::new();
@@ -51,7 +69,7 @@ impl LibraryCache {
                 missing_imports,
                 ambiguous_imports,
                 main_guard_imports,
-            } = graph_edge_sets(&graph, &name);
+            } = graph_edge_sets(graph, &name);
             self.modules.push(CachedModule {
                 imports,
                 missing_imports,

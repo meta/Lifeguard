@@ -91,9 +91,9 @@ Watch for a stray leading space on the first line: it makes the minimum
 indentation zero, so nothing is stripped and the rest of the snippet is left
 over-indented.
 
-The bundled type stubs are shared across the whole test binary, and a
-`TestSources` only admits the stubs its modules can actually reach. Adding an
-`import` to a snippet is enough to pull the corresponding stub in.
+`TestSources` only admits the bundled stubs a fixture can reach. Tests using
+the same Python version share those stubs' ASTs and imports. Adding an `import`
+to a snippet pulls in the corresponding stub and its dependencies.
 
 ## Making a Pull Request
 

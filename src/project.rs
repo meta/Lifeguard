@@ -35,6 +35,7 @@ mod types;
 pub use crate::module_safety::FunctionSafety;
 pub use crate::project::analysis::analyze_all;
 pub use crate::project::analysis::run_analysis;
+pub(crate) use crate::project::analysis::run_safety_analysis;
 pub use crate::project::types::AnalysisMap;
 pub use crate::project::types::AnalysisOutput;
 pub use crate::project::types::ExecutionMode;

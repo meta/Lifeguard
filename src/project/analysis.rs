@@ -7,6 +7,7 @@
 
 //! Parallel module analysis, project orchestration, and consuming verdict projection.
 
+use std::borrow::Borrow;
 use std::sync::OnceLock;
 use std::sync::mpsc;
 use std::sync::mpsc::Sender;
@@ -66,12 +67,7 @@ pub fn run_analysis(
     let info = time("  Building project info", || {
         ProjectInfo::new(analysis_map, exports)
     });
-    let safety_map = time("  Collecting errors", || {
-        info.collect_errors_from_project(mode, import_graph, exports, sources)
-    });
-    time("  Filtering out stubs", || {
-        filter_out_stubs(&safety_map, sources)
-    });
+    let safety_map = collect_safety(&info, mode, import_graph, exports, sources);
 
     // Filter the class facts to classes this pass owns.
     let owned = |class: &ModuleName| {
@@ -119,6 +115,43 @@ pub fn run_analysis(
         constructor_callees,
         class_properties,
     }
+}
+
+/// Compute the whole-program safety map for snippet assertions.
+pub(crate) fn run_safety_analysis(
+    sources: &impl ModuleProvider,
+    exports: &Exports,
+    import_graph: &ImportGraph,
+    config: &AnalysisConfig,
+    in_scope: &AHashSet<ModuleName>,
+) -> SafetyMap {
+    let (analysis_map, _) = analyze_all(sources, exports, import_graph, config, in_scope);
+    let info = ProjectInfo::new(analysis_map, exports);
+    let safety = collect_safety(
+        &info,
+        ExecutionMode::WholeProgram,
+        import_graph,
+        exports,
+        sources,
+    );
+    drop_in_background(info);
+    safety
+}
+
+fn collect_safety(
+    info: &ProjectInfo,
+    mode: ExecutionMode,
+    import_graph: &ImportGraph,
+    exports: &Exports,
+    sources: &impl ModuleProvider,
+) -> SafetyMap {
+    let safety = time("  Collecting errors", || {
+        info.collect_errors_from_project(mode, import_graph, exports, sources)
+    });
+    time("  Filtering out stubs", || {
+        filter_out_stubs(&safety, sources)
+    });
+    safety
 }
 
 /// Dedicated thread for deallocating project info
@@ -189,7 +222,7 @@ pub fn analyze_all(
                         parse_errors.insert(*mod_name, e.to_string());
                         None
                     }
-                    AstResult::Ok(ref module) => Some(analyze_module(*mod_name, module, &ctx)),
+                    AstResult::Ok(module) => Some(analyze_module(*mod_name, module.borrow(), &ctx)),
                 }
             })
             .collect()

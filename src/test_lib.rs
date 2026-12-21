@@ -5,12 +5,12 @@
  * LICENSE file in the root directory of this source tree.
  */
 
-use std::collections::HashMap;
+use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
@@ -32,8 +32,10 @@ use crate::effects::Effect;
 use crate::errors::SafetyError;
 use crate::exports::Exports;
 use crate::format::ErrorString;
+use crate::graph::Graph;
 use crate::hasher::AHashMap;
 use crate::hasher::AHashSet;
+use crate::hasher::HashMapExt;
 use crate::hasher::HashSetExt;
 use crate::imports::ImportGraph;
 use crate::module_effects::ModuleEffects;
@@ -53,7 +55,6 @@ use crate::runner::Options;
 use crate::runner::default_python_version;
 use crate::source_map::AstResult;
 use crate::source_map::ModuleProvider;
-use crate::source_map::bundled_stub_sources;
 use crate::stubs::Stubs;
 use crate::traits::AsStr;
 use crate::traits::ModuleExt;
@@ -85,129 +86,139 @@ pub fn dedent(code: &str) -> String {
     .collect()
 }
 
-/// The bundled stubs, decompressed once per process and shared by every
-/// [`TestSources`]. `Stubs` memoizes each stub's analysis internally, so
-/// sharing one instance also shares that work across tests.
+/// The bundled stubs shared by tests using the default Python version.
 pub fn shared_stubs() -> &'static Stubs {
-    static STUBS: OnceLock<Stubs> = OnceLock::new();
-    STUBS.get_or_init(Stubs::new)
+    &versioned_stubs(default_python_version()).stubs
 }
 
-/// The import graph over the bundled stubs, built once per Python version.
-///
-/// Keyed on the version because stubs guard imports on `sys.version_info`, so
-/// the edges genuinely differ: at 3.15 `typing` imports `annotationlib` and
-/// `tarfile` imports `compression.zstd`, neither of which exist at 3.13.
-/// Sharing one default-version graph would hide those edges from a test built
-/// with [`TestSources::new_with_version`], and the stub would be treated as a
-/// missing import rather than resolved.
-/// The bundled stubs analyzed at one Python version, built once per version.
-fn versioned_stubs(python_version: PythonVersion) -> Arc<Stubs> {
-    static STUBS: OnceLock<Mutex<HashMap<PythonVersion, Arc<Stubs>>>> = OnceLock::new();
-    let mut stubs = STUBS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    Arc::clone(
-        stubs
-            .entry(python_version)
-            .or_insert_with(|| Arc::new(Stubs::new_with_version(python_version))),
-    )
+/// Leaked so every test in the process borrows one instance per version.
+fn versioned_stubs(python_version: PythonVersion) -> &'static TestStubs {
+    static STUBS: LazyLock<Mutex<AHashMap<PythonVersion, &'static TestStubs>>> =
+        LazyLock::new(Mutex::default);
+    let mut stubs = STUBS.lock().unwrap_or_else(|e| e.into_inner());
+    stubs
+        .entry(python_version)
+        .or_insert_with(|| Box::leak(Box::new(TestStubs::new(python_version))))
 }
 
-fn stub_import_graph(python_version: PythonVersion) -> Arc<ImportGraph> {
-    type Cell = Arc<OnceLock<Arc<ImportGraph>>>;
-    static GRAPHS: OnceLock<Mutex<HashMap<PythonVersion, Cell>>> = OnceLock::new();
-
-    // The map lock only guards the lookup. Building under it would block a
-    // thread wanting a different version, and a panic mid-build would poison
-    // the cache for every later test in the process.
-    let cell: Cell = {
-        let graphs = GRAPHS.get_or_init(|| Mutex::new(HashMap::new()));
-        let mut graphs = graphs.lock().unwrap_or_else(|e| e.into_inner());
-        Arc::clone(graphs.entry(python_version).or_default())
-    };
-
-    // Threads racing for the same version block here rather than each building
-    // a graph and discarding all but one.
-    cell.get_or_init(|| {
-        Arc::new(ImportGraph::make(
-            &bundled_stub_sources(python_version),
-            &AnalysisConfig::with_python_version(python_version, None),
-        ))
-    })
-    .clone()
+#[derive(Default)]
+struct TestStub {
+    parsed: OnceLock<ParsedModule>,
+    imports: OnceLock<Vec<ModuleName>>,
 }
 
-/// Every stub reachable from `roots`, following stub-to-stub imports and
-/// including the ancestor packages that missing-import resolution walks up to.
-/// `leaves` are admitted without following their imports.
-///
-/// Tests only need the stubs their own modules can actually reach. Admitting
-/// all ~950 bundled stubs instead makes every test parse, build exports for,
-/// and analyze the whole of typeshed before discarding the results.
-fn reachable_stubs(
-    roots: impl Iterator<Item = ModuleName>,
-    leaves: impl Iterator<Item = ModuleName>,
-    python_version: PythonVersion,
-) -> AHashSet<ModuleName> {
-    fn admit(name: ModuleName, seen: &mut AHashSet<ModuleName>, queue: &mut Vec<ModuleName>) {
-        if shared_stubs().get_raw_source(&name).is_some() && seen.insert(name) {
-            queue.push(name);
+/// Parsing and import discovery are lazy and versioned, since stubs use
+/// `sys.version_info` guards.
+struct TestStubs {
+    stubs: Stubs,
+    config: AnalysisConfig,
+    modules: AHashMap<ModuleName, TestStub>,
+    graph_nodes: OnceLock<Graph>,
+}
+
+impl TestStubs {
+    fn new(version: PythonVersion) -> Self {
+        let stubs = Stubs::new_with_version(version);
+        let modules = stubs
+            .raw_sources_iter()
+            .map(|(&name, _)| (name, TestStub::default()))
+            .collect();
+        Self {
+            stubs,
+            config: AnalysisConfig::with_python_version(version, None),
+            modules,
+            graph_nodes: OnceLock::new(),
         }
     }
 
-    /// A dotted import can name a submodule, but resolution may fall back to
-    /// any of its ancestor packages, so admit the whole prefix chain.
-    fn admit_with_ancestors(
-        name: ModuleName,
-        seen: &mut AHashSet<ModuleName>,
-        queue: &mut Vec<ModuleName>,
-    ) {
-        let parts: Vec<&str> = name.as_str().split('.').collect();
-        for i in 1..=parts.len() {
-            admit(ModuleName::from_str(&parts[..i].join(".")), seen, queue);
+    fn parse(&self, name: &ModuleName) -> Option<&ParsedModule> {
+        let stub = self.modules.get(name)?;
+        Some(stub.parsed.get_or_init(|| {
+            parse_pyi_with_version(
+                self.stubs.get_raw_source(name).expect("known bundled stub"),
+                *name,
+                self.stubs.is_init(name),
+                self.config.sys_info.version(),
+            )
+        }))
+    }
+
+    fn imports(&self, name: &ModuleName) -> &[ModuleName] {
+        self.modules[name].imports.get_or_init(|| {
+            // A from-import can name either a submodule or an attribute.
+            let graph = self.graph_nodes.get_or_init(|| {
+                let mut graph = Graph::with_capacity(self.modules.len(), 0);
+                for name in self.modules.keys() {
+                    graph.add_node(name);
+                }
+                graph
+            });
+            let module = self.parse(name).expect("known bundled stub");
+            ImportGraph::known_imports(module, graph, &self.config)
+        })
+    }
+
+    /// Admit each imported stub and its ancestors, then follow stub imports.
+    fn reachable(&self, roots: impl Iterator<Item = ModuleName>) -> AHashSet<ModuleName> {
+        let mut seen = AHashSet::new();
+        let mut queue = Vec::new();
+
+        for root in roots {
+            for name in std::iter::once(root).chain(root.iter_parents().map(|(name, _)| name)) {
+                if self.modules.contains_key(&name) && seen.insert(name) {
+                    queue.push(name);
+                }
+            }
         }
-    }
 
-    let mut seen = AHashSet::new();
-    let mut queue: Vec<ModuleName> = Vec::new();
-
-    for root in roots {
-        admit_with_ancestors(root, &mut seen, &mut queue);
-    }
-
-    let graph = stub_import_graph(python_version);
-    while let Some(name) = queue.pop() {
-        for import in graph.get_imports(&name) {
-            admit(*import, &mut seen, &mut queue);
+        while let Some(name) = queue.pop() {
+            for &import in self.imports(&name) {
+                if seen.insert(import) {
+                    queue.push(import);
+                }
+            }
         }
-    }
 
-    // Discarding the queue is what keeps a leaf's imports out of the result.
-    let mut unvisited = Vec::new();
-    for leaf in leaves {
-        admit_with_ancestors(leaf, &mut seen, &mut unvisited);
+        // The analyzer consults builtins without following its imports.
+        seen.insert(ModuleName::builtins());
+        seen
     }
-    seen
 }
 
 // ---------------------------------------------------------------------------
 // TestSources: in-memory ModuleProvider for tests
 // ---------------------------------------------------------------------------
 
-/// Test implementation of ModuleProvider: wraps in-memory code strings + Stubs.
-/// Parses modules from strings on demand.
+struct TestModule {
+    code: String,
+    companion_stub: Option<String>,
+}
+
+/// A snippet is parsed on every call; a bundled stub's AST is shared by every test.
+pub enum TestParsed<'a> {
+    Snippet(ParsedModule),
+    Bundled(&'a ParsedModule),
+}
+
+impl Borrow<ParsedModule> for TestParsed<'_> {
+    fn borrow(&self) -> &ParsedModule {
+        match self {
+            Self::Snippet(module) => module,
+            Self::Bundled(module) => module,
+        }
+    }
+}
+
+/// Test implementation of ModuleProvider: in-memory snippets over the bundled stubs.
 pub struct TestSources {
-    modules: HashMap<ModuleName, String, ahash::RandomState>,
+    modules: AHashMap<ModuleName, TestModule>,
     stub_modules: AHashSet<ModuleName>,
-    companion_stubs: HashMap<ModuleName, String, ahash::RandomState>,
     parse_errors: AHashSet<ModuleName>,
     names: Vec<ModuleName>,
     /// Modules parsed as an `__init__.py`: every ancestor of a module name.
     packages: AHashSet<ModuleName>,
     python_version: PythonVersion,
-    stubs: Arc<Stubs>,
+    bundled: &'static TestStubs,
 }
 
 impl TestSources {
@@ -228,11 +239,15 @@ impl TestSources {
         stub_names: &[&str],
         python_version: PythonVersion,
     ) -> Self {
-        let mut module_map = HashMap::<ModuleName, String, ahash::RandomState>::default();
-        let mut names = Vec::new();
+        let mut module_map = AHashMap::with_capacity(modules.len());
+        let mut names = Vec::with_capacity(modules.len());
         for (name, code) in modules {
             let mod_name = ModuleName::from_str(name);
-            if module_map.insert(mod_name, dedent(code)).is_none() {
+            let module = TestModule {
+                code: dedent(code),
+                companion_stub: None,
+            };
+            if module_map.insert(mod_name, module).is_none() {
                 names.push(mod_name);
             }
         }
@@ -243,17 +258,20 @@ impl TestSources {
         let mut sources = Self {
             modules: module_map,
             stub_modules,
-            companion_stubs: HashMap::default(),
             parse_errors: AHashSet::new(),
             names,
             packages: AHashSet::new(),
             python_version,
-            stubs: versioned_stubs(python_version),
+            bundled: versioned_stubs(python_version),
         };
         sources.add_packages_of(sources.names.clone());
         let stubs = sources.referenced_stubs();
         sources.add_packages_of(stubs.iter().copied());
-        sources.names.extend(stubs);
+        sources.names.extend(
+            stubs
+                .into_iter()
+                .filter(|name| !sources.modules.contains_key(name)),
+        );
         sources
     }
 
@@ -270,18 +288,13 @@ impl TestSources {
     /// modules on their own: every import that fails to resolve against them is
     /// a candidate stub name.
     fn referenced_stubs(&self) -> AHashSet<ModuleName> {
-        let config = AnalysisConfig::with_python_version(self.python_version, None);
-        let graph = ImportGraph::make(self, &config);
+        let graph = ImportGraph::make(self, &self.bundled.config);
         let unresolved = self.names.iter().flat_map(|name| {
             let missing = graph.get_missing_imports(name).into_iter();
             let ambiguous = graph.get_ambiguous_imports(name).into_iter();
             missing.chain(ambiguous).flatten().copied()
         });
-        // `builtins` is in scope for every module without being imported, but
-        // its own imports are served by `Stubs`, which resolves independently
-        // of the module graph.
-        let implicit = std::iter::once(ModuleName::builtins());
-        reachable_stubs(unresolved, implicit, self.python_version)
+        self.bundled.reachable(unresolved)
     }
 
     pub fn with_parse_errors(mut self, error_modules: &[&str]) -> Self {
@@ -298,18 +311,21 @@ impl TestSources {
     /// Ship each stub as the `.pyi` next to the named module's `.py`.
     pub fn with_companion_stubs(mut self, stubs: &[(&str, &str)]) -> Self {
         for (name, code) in stubs {
-            self.companion_stubs
-                .insert(ModuleName::from_str(name), dedent(code));
+            if let Some(module) = self.modules.get_mut(&ModuleName::from_str(name)) {
+                module.companion_stub = Some(dedent(code));
+            }
         }
         self
     }
 
     pub fn get_code(&self, name: &ModuleName) -> Option<&str> {
-        self.modules.get(name).map(|s| s.as_str())
+        self.modules.get(name).map(|module| module.code.as_str())
     }
 }
 
 impl ModuleProvider for TestSources {
+    type Parsed<'a> = TestParsed<'a>;
+
     fn module_names_iter(&self) -> impl Iterator<Item = &ModuleName> {
         self.names.iter()
     }
@@ -322,52 +338,40 @@ impl ModuleProvider for TestSources {
         self.names.len()
     }
 
-    fn parse(&self, name: &ModuleName) -> Option<AstResult> {
+    fn parse(&self, name: &ModuleName) -> Option<AstResult<TestParsed<'_>>> {
         if self.parse_errors.contains(name) {
             return Some(AstResult::ParserError(anyhow::anyhow!("parse error")));
         }
 
-        // Test modules take priority over stubs
-        if let Some(code) = self.modules.get(name) {
-            if self.stub_modules.contains(name) {
-                return Some(AstResult::Ok(parse_pyi_with_version(
-                    code,
-                    *name,
-                    false,
-                    self.python_version,
-                )));
-            }
-            let is_init = self.packages.contains(name);
-            let mut parsed = parse_source_with_version(code, *name, is_init, self.python_version);
-            parsed.companion_stub_names = self
-                .companion_stubs
-                .get(name)
-                .map(|stub| declared_stub_names(stub, *name, is_init, self.python_version));
-            // Ruff recovers from syntax errors and the production read path
-            // treats a broken file as missing, so a malformed snippet would
-            // otherwise be analyzed as a best-effort AST and quietly assert
-            // against behaviour real code never reaches. Use `with_parse_errors`
-            // to exercise unparseable modules on purpose.
-            assert!(
-                parsed.first_syntax_error().is_none(),
-                "test snippet for module `{}` does not parse: {}",
-                name.as_str(),
-                parsed.first_syntax_error().unwrap_or_default(),
-            );
-            return Some(AstResult::Ok(parsed));
+        let Some(module) = self.modules.get(name) else {
+            return self
+                .bundled
+                .parse(name)
+                .map(|module| AstResult::Ok(TestParsed::Bundled(module)));
+        };
+        if self.stub_modules.contains(name) {
+            let parsed = parse_pyi_with_version(&module.code, *name, false, self.python_version);
+            return Some(AstResult::Ok(TestParsed::Snippet(parsed)));
         }
-
-        // Fall back to stubs
-        if let Some(src) = shared_stubs().get_raw_source(name) {
-            return Some(AstResult::Ok(parse_pyi_with_version(
-                src,
-                *name,
-                shared_stubs().is_init(name),
-                self.python_version,
-            )));
-        }
-
-        None
+        let is_init = self.packages.contains(name);
+        let mut parsed =
+            parse_source_with_version(&module.code, *name, is_init, self.python_version);
+        parsed.companion_stub_names = module
+            .companion_stub
+            .as_deref()
+            .map(|stub| declared_stub_names(stub, *name, is_init, self.python_version));
+        // Ruff recovers from syntax errors and the production read path
+        // treats a broken file as missing, so a malformed snippet would
+        // otherwise be analyzed as a best-effort AST and quietly assert
+        // against behaviour real code never reaches. Use `with_parse_errors`
+        // to exercise unparseable modules on purpose.
+        assert!(
+            parsed.first_syntax_error().is_none(),
+            "test snippet for module `{}` does not parse: {}",
+            name.as_str(),
+            parsed.first_syntax_error().unwrap_or_default(),
+        );
+        Some(AstResult::Ok(TestParsed::Snippet(parsed)))
     }
 
     fn is_stub(&self, name: &ModuleName) -> bool {
@@ -375,7 +379,7 @@ impl ModuleProvider for TestSources {
             return true;
         }
         // A module is a stub only if it comes from stubs and is NOT overridden by a test module
-        !self.modules.contains_key(name) && shared_stubs().get_raw_source(name).is_some()
+        !self.modules.contains_key(name) && self.bundled.modules.contains_key(name)
     }
 
     fn overrides_source(&self, name: &ModuleName) -> bool {
@@ -383,7 +387,7 @@ impl ModuleProvider for TestSources {
     }
 
     fn stubs(&self) -> &Stubs {
-        &self.stubs
+        &self.bundled.stubs
     }
 }
 
@@ -452,7 +456,7 @@ enum Check {
 // Parse code for expected error strings, and compare them to the actual results.
 // Handles both errors and effects.
 fn check_output(
-    modules: Vec<(&str, &str)>,
+    modules: &[(&str, &str)],
     check: Check,
     implicit_imports: Option<Vec<(&str, Vec<&str>)>>,
 ) {
@@ -460,7 +464,7 @@ fn check_output(
 }
 
 fn check_output_with_config(
-    modules: Vec<(&str, &str)>,
+    modules: &[(&str, &str)],
     check: Check,
     implicit_imports: Option<Vec<(&str, Vec<&str>)>>,
     config: AnalysisConfig,
@@ -474,43 +478,25 @@ fn check_output_with_config(
 /// agree. Split out from [`check_output_with_config`] so a test over a table of
 /// snippets can report every row that fails rather than only the first.
 fn output_mismatch(
-    modules: Vec<(&str, &str)>,
+    modules: &[(&str, &str)],
     check: Check,
     implicit_imports: Option<Vec<(&str, Vec<&str>)>>,
     config: AnalysisConfig,
 ) -> Option<String> {
-    let sources = TestSources::new(&modules);
-    let (import_graph, exports, in_scope) = ImportGraph::make_with_exports(&sources, &config);
-
-    let safety_map = match check {
-        Check::Errors => {
-            project::run_analysis(
-                &sources,
-                &exports,
-                &import_graph,
-                &config,
-                project::ExecutionMode::WholeProgram,
-                &in_scope,
-            )
-            .safety_map
-        }
-        _ => SafetyMap::new(),
-    };
-    let effect_map = match check {
-        Check::Effects => {
-            project::analyze_all(&sources, &exports, &import_graph, &config, &in_scope).0
-        }
-        _ => HashMap::<_, _, ahash::RandomState>::default(),
+    let sources = TestSources::new(modules);
+    let (safety_map, effect_map) = match check {
+        Check::Errors => (Some(snippet_safety(&sources, &config)), AHashMap::new()),
+        Check::Effects => (None, snippet_effects(&sources, &config)),
     };
 
-    for (module_name_str, code) in &modules {
+    for (module_name_str, _) in modules {
         let module_name = ModuleName::from_str(module_name_str);
-        // Must match what TestSources analyzed, or the reported byte offsets
-        // resolve against the wrong text.
-        let code = &dedent(code);
+        let code = sources
+            .get_code(&module_name)
+            .expect("missing test snippet");
         let module_info = Module::make(module_name_str, code);
 
-        let errs = if matches!(check, Check::Errors) {
+        let errs = if let Some(safety_map) = &safety_map {
             let safety_ref = safety_map.get(&module_name).unwrap();
             let module_safety = safety_ref.as_safety().expect("Failed to get module safety");
             if let Some(ref implicit_imports) = implicit_imports {
@@ -522,14 +508,37 @@ fn output_mismatch(
             }
             get_safety_errors(module_safety, &module_info)
         } else {
-            let module_analysis = effect_map.get(&module_name).unwrap();
-            get_effects(&module_analysis.module_effects, &module_info)
+            get_effects(&effect_map[&module_name], &module_info)
         };
         if let Some(mismatch) = expectation_mismatch(code, &errs) {
             return Some(mismatch);
         }
     }
     None
+}
+
+/// The whole-program safety map the error assertions read.
+fn snippet_safety(sources: &TestSources, config: &AnalysisConfig) -> SafetyMap {
+    let (import_graph, exports, in_scope) = ImportGraph::make_with_exports(sources, config);
+    project::run_safety_analysis(sources, &exports, &import_graph, config, &in_scope)
+}
+
+/// Each snippet's own effects; the stubs it reaches are not analyzed.
+fn snippet_effects(
+    sources: &TestSources,
+    config: &AnalysisConfig,
+) -> AHashMap<ModuleName, ModuleEffects> {
+    let (import_graph, exports, _) = ImportGraph::make_with_exports(sources, config);
+    sources
+        .modules
+        .keys()
+        .map(|name| {
+            let parsed = sources.parse(name).expect("missing test snippet");
+            let parsed = parsed.as_parsed().expect("failed to parse test snippet");
+            let output = analyze(parsed, &exports, &import_graph, sources.stubs(), config);
+            (*name, output.module_effects)
+        })
+        .collect()
 }
 
 /// Compare what the analysis found in a module against the expectations
@@ -571,11 +580,11 @@ fn get_effects(effs: &ModuleEffects, mi: &Module) -> Vec<ExpectedError> {
 }
 
 pub fn check(code: &str) {
-    check_output(vec![("test", code)], Check::Errors, None);
+    check_output(&[("test", code)], Check::Errors, None);
 }
 
 pub fn check_all(modules: Vec<(&str, &str)>) {
-    check_output(modules, Check::Errors, None);
+    check_output(&modules, Check::Errors, None);
 }
 
 /// [`check_all`], with `stub_names` analyzed as `.pyi` stubs. Expectations are
@@ -583,11 +592,14 @@ pub fn check_all(modules: Vec<(&str, &str)>) {
 /// executing them, so annotating errors in one is meaningless.
 pub fn check_all_with_stubs(modules: Vec<(&str, &str)>, stub_names: &[&str]) {
     let sources = TestSources::new_with_stubs(&modules, stub_names);
-    let safety_map = run_analysis_on(&sources).0.safety_map;
-    for (name, code) in modules.iter().filter(|(n, _)| !stub_names.contains(n)) {
-        let code = &dedent(code);
+    let safety_map = snippet_safety(&sources, &AnalysisConfig::default());
+    for (name, _) in modules.iter().filter(|(n, _)| !stub_names.contains(n)) {
+        let module_name = ModuleName::from_str(name);
+        let code = sources
+            .get_code(&module_name)
+            .expect("missing test snippet");
         let module_info = Module::make(name, code);
-        let safety_ref = safety_map.get(&ModuleName::from_str(name)).unwrap();
+        let safety_ref = safety_map.get(&module_name).unwrap();
         let module_safety = safety_ref.as_safety().expect("Failed to get module safety");
         assert_expectations(code, &get_safety_errors(module_safety, &module_info));
     }
@@ -597,17 +609,17 @@ pub fn check_errors_and_implicit_imports(
     modules: Vec<(&str, &str)>,
     implicit_imports: Vec<(&str, Vec<&str>)>,
 ) {
-    check_output(modules, Check::Errors, Some(implicit_imports));
+    check_output(&modules, Check::Errors, Some(implicit_imports));
 }
 
 pub fn check_effects(code: &str) {
-    check_output(vec![("test", code)], Check::Effects, None);
+    check_output(&[("test", code)], Check::Effects, None);
 }
 
 /// [`check_effects`], reporting the mismatch instead of panicking.
 pub fn effects_mismatch(code: &str) -> Option<String> {
     output_mismatch(
-        vec![("test", code)],
+        &[("test", code)],
         Check::Effects,
         None,
         AnalysisConfig::default(),
@@ -619,7 +631,7 @@ pub fn check_effects_as_main(code: &str) {
         main_module: Some(ModuleName::from_str("test")),
         ..AnalysisConfig::default()
     };
-    check_output_with_config(vec![("test", code)], Check::Effects, None, config);
+    check_output_with_config(&[("test", code)], Check::Effects, None, config);
 }
 
 pub fn check_effects_not_main(code: &str) {
@@ -627,7 +639,7 @@ pub fn check_effects_not_main(code: &str) {
         main_module: Some(ModuleName::from_str("__other__")),
         ..AnalysisConfig::default()
     };
-    check_output_with_config(vec![("test", code)], Check::Effects, None, config);
+    check_output_with_config(&[("test", code)], Check::Effects, None, config);
 }
 
 pub fn check_effects_no_main(code: &str) {
@@ -635,11 +647,11 @@ pub fn check_effects_no_main(code: &str) {
         main_module: Some(ModuleName::from_str("")),
         ..AnalysisConfig::default()
     };
-    check_output_with_config(vec![("test", code)], Check::Effects, None, config);
+    check_output_with_config(&[("test", code)], Check::Effects, None, config);
 }
 
 pub fn check_all_effects(modules: Vec<(&str, &str)>) {
-    check_output(modules, Check::Effects, None);
+    check_output(&modules, Check::Effects, None);
 }
 
 pub fn check_implicit_imports(
@@ -1306,22 +1318,21 @@ fn run_incremental_on_sources(
     delivery: CacheDelivery,
     options: &Options,
 ) -> PathRun {
-    // Kept alive until the reduce has read every cache back.
-    let cache_dir = TempDir::new().expect("create temp dir for caches");
+    let cache_dir = (delivery == CacheDelivery::Serialized)
+        .then(|| TempDir::new().expect("create temp dir for caches"));
     let caches: Vec<LibraryCache> = sources
         .iter()
         .enumerate()
         .map(|(index, source)| {
             let cache = build_library_cache(source);
-            match delivery {
-                CacheDelivery::InMemory => cache,
-                CacheDelivery::Serialized => {
-                    let path = cache_dir.path().join(format!("shard-{index}.bin"));
-                    cache
-                        .write_to_file(&path)
-                        .expect("cache write should succeed");
-                    LibraryCache::read_from_file(&path).expect("cache read should succeed")
-                }
+            if let Some(cache_dir) = &cache_dir {
+                let path = cache_dir.path().join(format!("shard-{index}.bin"));
+                cache
+                    .write_to_file(&path)
+                    .expect("cache write should succeed");
+                LibraryCache::read_from_file(&path).expect("cache read should succeed")
+            } else {
+                cache
             }
         })
         .collect();
@@ -1697,7 +1708,7 @@ mod tests {
         let a = TestSources::new(&[("a", "x = 1")]);
         let b = TestSources::new(&[("b", "y = 2")]);
         assert!(
-            std::ptr::eq(a.stubs(), b.stubs()),
+            std::ptr::eq(a.stubs(), shared_stubs()) && std::ptr::eq(a.stubs(), b.stubs()),
             "every TestSources should borrow the same process-wide Stubs; \
              constructing one per instance re-decompresses the whole bundle"
         );

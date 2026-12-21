@@ -5,6 +5,8 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+use std::borrow::Borrow;
+
 use pyrefly_python::module_name::ModuleName;
 use pyrefly_util::visit::Visit;
 use rayon::prelude::*;
@@ -207,6 +209,20 @@ impl ImportGraph {
     /// Build an import graph
     pub fn make(sources: &impl ModuleProvider, config: &AnalysisConfig) -> Self {
         ImportGraphBuilder::with_capacity(sources, config).build(sources)
+    }
+
+    /// Resolve one module's direct edges against an existing set of graph nodes.
+    pub(crate) fn known_imports(
+        module: &ParsedModule,
+        graph: &Graph,
+        config: &AnalysisConfig,
+    ) -> Vec<ModuleName> {
+        let collector = ModuleImportCollector::new(module.name, module.is_init, graph, config);
+        let (imports, _, _) = collector.collect(&module.ast);
+        imports
+            .into_iter()
+            .filter(|name| graph.contains(name))
+            .collect()
     }
 
     /// Build an import graph and collect exports in a single pass, and report which
@@ -565,10 +581,10 @@ impl CollectedImports {
     }
 }
 
-fn topology_and_effects(
-    sources: &impl ModuleProvider,
+fn topology_and_effects<S: ModuleProvider>(
+    sources: &S,
     name: ModuleName,
-) -> Option<Result<(ParsedModule, Option<ParsedModule>), ModuleName>> {
+) -> Option<Result<(S::Parsed<'_>, Option<S::Parsed<'_>>), ModuleName>> {
     let topology = match sources.parse_topology(&name)? {
         AstResult::Ok(module) => module,
         AstResult::ParserError(_) => return Some(Err(name)),
@@ -686,7 +702,11 @@ impl<'a> ImportGraphBuilder<'a> {
                     .filter_map(|name| {
                         Some(
                             topology_and_effects(sources, *name)?.map(|(topology, effects)| {
-                                self.collect_module_imports(*name, &topology, effects.as_ref())
+                                self.collect_module_imports(
+                                    *name,
+                                    topology.borrow(),
+                                    effects.as_ref().map(Borrow::borrow),
+                                )
                             }),
                         )
                     })
@@ -765,14 +785,19 @@ impl<'a> ImportGraphBuilder<'a> {
                     .filter_map(|name| {
                         Some(
                             topology_and_effects(sources, *name)?.map(|(topology, effects)| {
-                                let imports =
-                                    self.collect_module_imports(*name, &topology, effects.as_ref());
+                                let imports = self.collect_module_imports(
+                                    *name,
+                                    topology.borrow(),
+                                    effects.as_ref().map(Borrow::borrow),
+                                );
                                 let sys_info = &self.config.sys_info;
-                                let source_exports = Exports::new_unfiltered(&topology, sys_info);
+                                let source_exports =
+                                    Exports::new_unfiltered(topology.borrow(), sys_info);
                                 let Some(effects) = effects else {
                                     return (imports, source_exports);
                                 };
-                                let mut exports = Exports::new_unfiltered(&effects, sys_info);
+                                let mut exports =
+                                    Exports::new_unfiltered(effects.borrow(), sys_info);
                                 exports.augment_source_bindings(source_exports);
                                 (imports, exports)
                             }),
