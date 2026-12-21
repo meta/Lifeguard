@@ -38,6 +38,7 @@ use crate::cache::main_guard::drop_main_guarded;
 use crate::cache::merge::dedupe_implicit_imports;
 use crate::cache::merge::fold_constructor_callees;
 use crate::cache::merge::fold_fqn_lists;
+use crate::cache::merge::fold_metaclasses;
 use crate::cache::merge::merge_class_properties;
 use crate::cache::merge::retain_unverified_errors;
 use crate::errors::ErrorKind;
@@ -88,7 +89,7 @@ pub struct ReduceWorkspace {
 #[derive(Default)]
 pub struct MergedClassFacts {
     pub(super) class_bases: AHashMap<ModuleName, Vec<ModuleName>>,
-    pub(super) class_metaclasses: AHashMap<ModuleName, ModuleName>,
+    pub(super) class_metaclasses: AHashMap<ModuleName, Vec<ModuleName>>,
     pub(super) constructor_callees: AHashMap<ModuleName, ConstructorCallees>,
 }
 
@@ -657,7 +658,7 @@ impl LibraryCache {
     fn apply_class_creations(
         &mut self,
         ctx: &ResolutionContext<'_>,
-        class_metaclasses: &AHashMap<ModuleName, ModuleName>,
+        class_metaclasses: &AHashMap<ModuleName, Vec<ModuleName>>,
     ) {
         // `Some` only when `class` itself defines `method`; inheritance is the caller's.
         let defined =
@@ -686,10 +687,12 @@ impl LibraryCache {
             };
             for candidate in &module.subclass_candidates {
                 let class_mro = mro(&candidate.class);
-                let metaclass_callees = class_mro
+                let metaclass_callees: Vec<_> = class_mro
                     .iter()
                     .find_map(|class| class_metaclasses.get(class))
-                    .map(|metaclass| {
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|metaclass| {
                         let metaclass_mro = mro(metaclass);
                         METACLASS_CREATION_METHODS
                             .iter()
@@ -700,7 +703,7 @@ impl LibraryCache {
                             })
                             .collect::<Vec<_>>()
                     })
-                    .unwrap_or_default();
+                    .collect();
                 let init_subclass = class_mro
                     .iter()
                     .skip(1)
@@ -877,9 +880,10 @@ impl LibraryCache {
         let mut class_bases = merged.class_bases;
         fold_fqn_lists(&mut class_bases, std::mem::take(&mut self.class_bases));
         let mut class_metaclasses = merged.class_metaclasses;
-        for (class, metaclass) in std::mem::take(&mut self.class_metaclasses) {
-            class_metaclasses.entry(class).or_insert(metaclass);
-        }
+        fold_metaclasses(
+            &mut class_metaclasses,
+            std::mem::take(&mut self.class_metaclasses),
+        );
         let mut constructor_callees = merged.constructor_callees;
         fold_constructor_callees(
             &mut constructor_callees,
@@ -912,8 +916,12 @@ impl LibraryCache {
                 *base = definition_of(*base);
             }
         }
-        for metaclass in class_metaclasses.values_mut() {
-            *metaclass = definition_of(*metaclass);
+        for metaclasses in class_metaclasses.values_mut() {
+            for metaclass in metaclasses.iter_mut() {
+                *metaclass = definition_of(*metaclass);
+            }
+            metaclasses.sort_unstable();
+            metaclasses.dedup();
         }
 
         let unknown_class_creations = self.unknown_class_creations(

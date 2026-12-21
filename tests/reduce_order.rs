@@ -20,6 +20,27 @@ mod tests {
     type Library<'a> = Vec<(&'a str, &'a str)>;
 
     #[test]
+    fn a_conflicting_metaclass_counts_in_every_cache_order() {
+        let meta = "registry = []\nclass Registering(type):\n    def __init__(cls, name, bases, ns):\n        registry.append(cls)\nclass Quiet(type):\n    pass\n";
+        let run = assert_every_order_agrees(&[
+            vec![("meta", meta)],
+            vec![(
+                "pkg",
+                "from meta import Registering\nclass Base(metaclass=Registering):\n    pass\n",
+            )],
+            vec![(
+                "pkg",
+                "from meta import Quiet\nclass Base(metaclass=Quiet):\n    pass\n",
+            )],
+            vec![("app", "from pkg import Base\nclass Sub(Base):\n    pass\n")],
+        ]);
+        assert!(
+            !is_lazy_eligible(&run, "app"),
+            "either `pkg` may be the one loaded, so `Sub` may run the registering metaclass"
+        );
+    }
+
+    #[test]
     fn a_conflicting_mutated_param_position_matches_in_every_cache_order() {
         let run = assert_every_order_agrees(&[
             vec![("config", "settings = object()\n")],

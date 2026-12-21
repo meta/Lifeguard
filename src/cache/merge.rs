@@ -154,9 +154,7 @@ impl LibraryCache {
             self.modules.extend(dep.modules);
             re_export_batches.push(dep.exports.re_exports);
             fold_fqn_lists(&mut merged.class_bases, dep.class_bases);
-            for (class, metaclass) in dep.class_metaclasses {
-                merged.class_metaclasses.entry(class).or_insert(metaclass);
-            }
+            fold_metaclasses(&mut merged.class_metaclasses, dep.class_metaclasses);
             fold_constructor_callees(&mut merged.constructor_callees, dep.constructor_callees);
             self.class_properties.extend(dep.class_properties);
             self.exports.return_types.extend(dep.exports.return_types);
@@ -209,6 +207,17 @@ impl LibraryCache {
             }
         }
         modules.truncate(write + 1);
+    }
+}
+
+/// Fold one library's `(class FQN, metaclass)` pairs, keeping every metaclass a class
+/// was recorded with: two files can define one class differently.
+pub(super) fn fold_metaclasses(
+    merged: &mut AHashMap<ModuleName, Vec<ModuleName>>,
+    entries: Vec<(ModuleName, ModuleName)>,
+) {
+    for (class_fqn, metaclass) in entries {
+        merged.entry(class_fqn).or_default().push(metaclass);
     }
 }
 
