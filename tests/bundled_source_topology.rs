@@ -104,6 +104,31 @@ fn bundled_override_does_not_hide_source_parse_or_read_failure() {
 }
 
 #[test]
+fn bundled_requests_with_broken_source_is_not_lazy_eligible() {
+    let requests = ModuleName::from_str("requests");
+    let analyze = |source| {
+        whole_program(&[
+            ("requests/__init__.py", source),
+            ("consumer.py", "import requests\n"),
+        ])
+    };
+
+    let broken = analyze("def broken(\n");
+    assert!(broken.summary.failing_modules.contains(&requests));
+    assert!(broken.output.lazy_ineligible.contains(&requests));
+    requires(&broken, "consumer", "requests");
+
+    let valid = analyze("VERSION = '1'\n");
+    assert!(valid.output.lazy_eligible.contains_key(&requests));
+    let consumer = valid
+        .output
+        .lazy_eligible
+        .get(&ModuleName::from_str("consumer"))
+        .expect("the consumer of the valid package stays lazy-eligible");
+    assert!(!consumer.contains(&requests));
+}
+
+#[test]
 fn bundled_requests_preserves_provider_edges_and_whole_program_guards() {
     let whole = whole_program(&[
         ("requests/__init__.py", "from .api import get\n"),
