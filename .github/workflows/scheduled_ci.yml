@@ -1,0 +1,36 @@
+name: scheduled_ci
+
+# Daily, so dependency drift (the pyrefly pin) shows within a day. The report
+# job lives here, not in lifeguard.yml, whose callers grant no `issues` scope.
+on:
+  schedule:
+    - cron: '0 12 * * *'
+
+permissions: {}
+
+jobs:
+  test:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lifeguard.yml
+
+  report-failure:
+    needs: test
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+    - env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        title="Scheduled lifeguard CI is failing"
+        existing=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+        if [ -n "$existing" ]; then
+          gh issue comment "$existing" --body "Still failing: $RUN_URL"
+        else
+          gh issue create --title "$title" --body "The scheduled run failed: $RUN_URL"
+        fi

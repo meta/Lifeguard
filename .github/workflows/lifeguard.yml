@@ -6,8 +6,6 @@ on:
       - '!.*'
       - '.github/workflows/lifeguard.yml'
   pull_request:
-  schedule:
-    - cron: '0 12 * * 1' # 12pm Monday
   # Lets publish_to_pypi.yml block a release on this suite rather than racing
   # the copy the same push starts independently.
   workflow_call:
