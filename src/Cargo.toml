@@ -21,7 +21,7 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "wrap_help"] }
 dashmap = { version = "6.2.1", features = ["rayon", "serde"] }
 itertools = "0.16.0"
-libc = "0.2.191"
+libc = "0.2.192"
 lifeguard_stubs = { path = "../resources" }
 petgraph = { version = "0.8", features = ["serde-1"] }
 postcard = { version = "1.2.0", features = ["use-crc", "use-std"] }
