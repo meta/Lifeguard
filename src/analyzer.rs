@@ -24,7 +24,7 @@ use crate::stubs::Stubs;
 /// A Python module that's been analyzed for definitions and side effects.
 ///
 /// The side effects are computed independently of other modules.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct AnalyzedModule {
     pub module_effects: ModuleEffects,
     pub definitions: DefinitionTable,

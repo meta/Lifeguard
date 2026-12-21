@@ -92,8 +92,9 @@ indentation zero, so nothing is stripped and the rest of the snippet is left
 over-indented.
 
 `TestSources` only admits the bundled stubs a fixture can reach. Tests using
-the same Python version share those stubs' ASTs and imports. Adding an `import`
-to a snippet pulls in the corresponding stub and its dependencies.
+the same Python version share those stubs' ASTs and imports, and their analyses
+when the fixture shares no package with a bundled stub. Adding an `import` to a
+snippet pulls in the corresponding stub and its dependencies.
 
 ## Making a Pull Request
 

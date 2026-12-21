@@ -23,6 +23,8 @@ use ruff_python_ast::name::Name;
 use serde::Deserialize;
 use tracing::warn;
 
+use crate::analyzer::AnalyzedModule;
+use crate::config::AnalysisConfig;
 use crate::debug::report_memory;
 use crate::hasher::AHashSet;
 use crate::hasher::HashSetExt;
@@ -408,6 +410,22 @@ pub trait ModuleProvider: Sync {
     fn is_stub(&self, name: &ModuleName) -> bool;
     fn overrides_source(&self, name: &ModuleName) -> bool;
     fn stubs(&self) -> &Stubs;
+    /// An earlier analysis of `name` under `config` that no run can change, if kept.
+    fn reused_analysis(
+        &self,
+        _name: &ModuleName,
+        _config: &AnalysisConfig,
+    ) -> Option<AnalyzedModule> {
+        None
+    }
+    /// A fresh analysis of `name`, which the provider may keep for `reused_analysis`.
+    fn offer_analysis(
+        &self,
+        _name: &ModuleName,
+        _config: &AnalysisConfig,
+        _analysis: &AnalyzedModule,
+    ) {
+    }
 }
 
 /// Production implementation of ModuleProvider: wraps SourceInfoMap + root_dir + Stubs.

@@ -216,13 +216,20 @@ pub fn analyze_all(
             .module_names_par_iter()
             .filter(|mod_name| in_scope.contains(mod_name))
             .filter_map(|mod_name| {
+                if let Some(analysis) = sources.reused_analysis(mod_name, config) {
+                    return Some((*mod_name, analysis));
+                }
                 let ast_result = sources.parse(mod_name)?;
                 match ast_result {
                     AstResult::ParserError(e) => {
                         parse_errors.insert(*mod_name, e.to_string());
                         None
                     }
-                    AstResult::Ok(module) => Some(analyze_module(*mod_name, module.borrow(), &ctx)),
+                    AstResult::Ok(module) => {
+                        let output = analyze_module(*mod_name, module.borrow(), &ctx);
+                        sources.offer_analysis(mod_name, config, &output.1);
+                        Some(output)
+                    }
                 }
             })
             .collect()

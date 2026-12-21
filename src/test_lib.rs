@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::process::Command;
+use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -21,6 +22,7 @@ use pyrefly_python::module_name::ModuleName;
 use rayon::prelude::*;
 use tempfile::TempDir;
 
+use crate::analyzer::AnalyzedModule;
 use crate::analyzer::analyze;
 use crate::cache::CachedModuleSafety;
 use crate::cache::CachedSafety;
@@ -107,28 +109,50 @@ struct TestStub {
     imports: OnceLock<Vec<ModuleName>>,
 }
 
+/// The admitted stubs' analyses for one Python version and `__main__` module.
+type StubAnalyses = AHashMap<ModuleName, OnceLock<AnalyzedModule>>;
+type StubAnalysesKey = (PythonVersion, Option<ModuleName>, Arc<[ModuleName]>);
+
 /// Parsing and import discovery are lazy and versioned, since stubs use
 /// `sys.version_info` guards.
 struct TestStubs {
     stubs: Stubs,
     config: AnalysisConfig,
     modules: AHashMap<ModuleName, TestStub>,
+    top_level_packages: AHashSet<ModuleName>,
     graph_nodes: OnceLock<Graph>,
+    analyses: Mutex<AHashMap<StubAnalysesKey, Arc<StubAnalyses>>>,
 }
 
 impl TestStubs {
     fn new(version: PythonVersion) -> Self {
         let stubs = Stubs::new_with_version(version);
-        let modules = stubs
+        let modules: AHashMap<ModuleName, TestStub> = stubs
             .raw_sources_iter()
             .map(|(&name, _)| (name, TestStub::default()))
             .collect();
+        let top_level_packages = modules.keys().map(top_level_package).collect();
         Self {
             stubs,
             config: AnalysisConfig::with_python_version(version, None),
             modules,
+            top_level_packages,
             graph_nodes: OnceLock::new(),
+            analyses: Mutex::default(),
         }
+    }
+
+    /// The analyses of the admitted stubs under `config`. A stub's analysis is fixed
+    /// by these, since the fixture shares no package with any bundled stub.
+    fn analyses(&self, admitted: &Arc<[ModuleName]>, config: &AnalysisConfig) -> Arc<StubAnalyses> {
+        let key = (
+            config.sys_info.version(),
+            config.main_module,
+            Arc::clone(admitted),
+        );
+        let mut analyses = self.analyses.lock().unwrap_or_else(|e| e.into_inner());
+        let fresh = || Arc::new(admitted.iter().map(|n| (*n, OnceLock::new())).collect());
+        Arc::clone(analyses.entry(key).or_insert_with(fresh))
     }
 
     fn parse(&self, name: &ModuleName) -> Option<&ParsedModule> {
@@ -185,6 +209,11 @@ impl TestStubs {
     }
 }
 
+fn top_level_package(name: &ModuleName) -> ModuleName {
+    let name = name.as_str();
+    ModuleName::from_str(name.split_once('.').map_or(name, |(top, _)| top))
+}
+
 // ---------------------------------------------------------------------------
 // TestSources: in-memory ModuleProvider for tests
 // ---------------------------------------------------------------------------
@@ -219,6 +248,9 @@ pub struct TestSources {
     packages: AHashSet<ModuleName>,
     python_version: PythonVersion,
     bundled: &'static TestStubs,
+    /// The admitted bundled stubs, sorted; `None` when a fixture module shares a
+    /// package with a bundled stub, so its stubs' analyses are not reused.
+    admitted_stubs: Option<Arc<[ModuleName]>>,
 }
 
 impl TestSources {
@@ -263,6 +295,7 @@ impl TestSources {
             packages: AHashSet::new(),
             python_version,
             bundled: versioned_stubs(python_version),
+            admitted_stubs: None,
         };
         sources.add_packages_of(sources.names.clone());
         let stubs = sources.referenced_stubs();
@@ -272,7 +305,38 @@ impl TestSources {
                 .into_iter()
                 .filter(|name| !sources.modules.contains_key(name)),
         );
+        let shadowed = sources
+            .modules
+            .keys()
+            .any(|name| sources.shares_stub_package(name));
+        if !shadowed {
+            let mut admitted: Vec<ModuleName> = sources
+                .names
+                .iter()
+                .filter(|name| !sources.modules.contains_key(name))
+                .copied()
+                .collect();
+            admitted.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+            sources.admitted_stubs = Some(admitted.into());
+        }
         sources
+    }
+
+    fn shares_stub_package(&self, name: &ModuleName) -> bool {
+        self.bundled
+            .top_level_packages
+            .contains(&top_level_package(name))
+    }
+
+    /// The reusable analyses `name` belongs to, if it is an admitted bundled stub.
+    fn stub_analyses(
+        &self,
+        name: &ModuleName,
+        config: &AnalysisConfig,
+    ) -> Option<Arc<StubAnalyses>> {
+        let admitted = self.admitted_stubs.as_ref()?;
+        let bundled = self.is_stub(name) && !self.stub_modules.contains(name);
+        bundled.then(|| self.bundled.analyses(admitted, config))
     }
 
     /// A shard still parses `pkg/__init__.py` as a package when `pkg`'s submodules sit in
@@ -302,6 +366,9 @@ impl TestSources {
             let mod_name = ModuleName::from_str(name);
             if !self.names.contains(&mod_name) {
                 self.names.push(mod_name);
+            }
+            if self.shares_stub_package(&mod_name) {
+                self.admitted_stubs = None;
             }
             self.parse_errors.insert(mod_name);
         }
@@ -388,6 +455,28 @@ impl ModuleProvider for TestSources {
 
     fn stubs(&self) -> &Stubs {
         &self.bundled.stubs
+    }
+
+    fn reused_analysis(
+        &self,
+        name: &ModuleName,
+        config: &AnalysisConfig,
+    ) -> Option<AnalyzedModule> {
+        let analyses = self.stub_analyses(name, config)?;
+        analyses.get(name)?.get().cloned()
+    }
+
+    fn offer_analysis(
+        &self,
+        name: &ModuleName,
+        config: &AnalysisConfig,
+        analysis: &AnalyzedModule,
+    ) {
+        if let Some(analyses) = self.stub_analyses(name, config)
+            && let Some(cell) = analyses.get(name)
+        {
+            cell.get_or_init(|| analysis.clone());
+        }
     }
 }
 
@@ -1712,6 +1801,40 @@ mod tests {
             "every TestSources should borrow the same process-wide Stubs; \
              constructing one per instance re-decompresses the whole bundle"
         );
+    }
+
+    #[test]
+    fn reused_stub_analysis_matches_a_fresh_one() {
+        let config = AnalysisConfig::default();
+        let os = ModuleName::from_str("os");
+        let analysis_of_os = |reuse: bool| {
+            let mut sources = TestSources::new(&[("a", "import os\nos.getcwd()")]);
+            if !reuse {
+                sources.admitted_stubs = None;
+            }
+            let (graph, exports, in_scope) = ImportGraph::make_with_exports(&sources, &config);
+            let analyses = project::analyze_all(&sources, &exports, &graph, &config, &in_scope).0;
+            format!("{:?}", analyses[&os])
+        };
+
+        analysis_of_os(true);
+        assert_eq!(analysis_of_os(true), analysis_of_os(false));
+    }
+
+    #[test]
+    fn a_fixture_sharing_a_stub_package_turns_off_reuse() {
+        assert!(
+            TestSources::new(&[("a", "import os")])
+                .admitted_stubs
+                .is_some()
+        );
+        assert!(
+            TestSources::new(&[("os.custom", "x = 1")])
+                .admitted_stubs
+                .is_none()
+        );
+        let errors = TestSources::new(&[("a", "x = 1")]).with_parse_errors(&["json"]);
+        assert!(errors.admitted_stubs.is_none());
     }
 
     #[test]

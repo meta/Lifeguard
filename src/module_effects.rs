@@ -20,7 +20,7 @@ use crate::hasher::HashSetExt;
 // Map of the scope where modules are imported (ie function or class name) to the imported module names
 pub type ModuleImportsMap = AHashMap<ModuleName, AHashSet<ModuleName>>;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ModuleEffects {
     // Accumulate analysis output
     pub effects: EffectTable,
@@ -138,7 +138,7 @@ impl ModuleEffects {
 
 // Struct to report errors encountered by the analyzer. These are unstructured error messages with
 // an optional text range, intended to be human- rather than machine-readable.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct FileError {
     pub error: String,
     pub range: TextRange,

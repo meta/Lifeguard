@@ -50,7 +50,7 @@ use crate::traits::ModuleNameExt;
 // Derived information about a module which does not change over the course of analysis.
 
 /// Definitions collected across all scopes in a module.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct DefinitionTable {
     // Map of scope to definitions defined in that scope
     pub definitions: AHashMap<ModuleName, Definitions>,
