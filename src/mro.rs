@@ -29,12 +29,87 @@ pub fn c3_linearize(
     class_bases: &AHashMap<ModuleName, Vec<ModuleName>>,
     class_fqn: &ModuleName,
 ) -> Vec<ModuleName> {
-    let mut memo: AHashMap<ModuleName, Vec<ModuleName>> = AHashMap::new();
-    linearize(class_bases, *class_fqn, &mut memo, &mut Vec::new())
+    let bases_of = |class: ModuleName| class_bases.get(&class).map(Vec::as_slice);
+    linearize(&bases_of, *class_fqn, &mut AHashMap::new(), &mut Vec::new())
 }
 
-fn linearize(
-    class_bases: &AHashMap<ModuleName, Vec<ModuleName>>,
+/// Class FQN -> direct base FQNs, where a class that libraries define with different
+/// base lists maps to their union and also keeps each list.
+#[derive(Default)]
+pub struct ClassHierarchy {
+    pub bases: AHashMap<ModuleName, Vec<ModuleName>>,
+    pub variants: AHashMap<ModuleName, Vec<Vec<ModuleName>>>,
+}
+
+impl From<AHashMap<ModuleName, Vec<ModuleName>>> for ClassHierarchy {
+    fn from(bases: AHashMap<ModuleName, Vec<ModuleName>>) -> Self {
+        Self {
+            bases,
+            ..Self::default()
+        }
+    }
+}
+
+impl ClassHierarchy {
+    /// Visit every C3 order `class_fqn` may have: one per combination of base lists of
+    /// the differently defined classes on its MRO, so a nearest-definition lookup sees
+    /// every variant. Past `MAX_ORDERS` combinations, any ancestor or none may be the nearest.
+    pub fn for_each_linearization(
+        &self,
+        class_fqn: &ModuleName,
+        mut visit: impl FnMut(&[ModuleName]),
+    ) {
+        let mro = c3_linearize(&self.bases, class_fqn);
+        if self.variants.is_empty() {
+            return visit(&mro);
+        }
+        let conflicted: Vec<(ModuleName, &[Vec<ModuleName>])> = mro
+            .iter()
+            .filter_map(|class| Some((*class, self.variants.get(class)?.as_slice())))
+            .collect();
+        if conflicted.is_empty() {
+            return visit(&mro);
+        }
+        let orders = conflicted
+            .iter()
+            .try_fold(1usize, |orders, (_, lists)| orders.checked_mul(lists.len()))
+            .filter(|&orders| orders <= MAX_ORDERS);
+        let Some(orders) = orders else {
+            visit(&[*class_fqn]);
+            for ancestor in &mro[1..] {
+                visit(&[*class_fqn, *ancestor]);
+            }
+            return;
+        };
+        for order in 0..orders {
+            let mut rest = order;
+            let chosen: Vec<(ModuleName, &[ModuleName])> = conflicted
+                .iter()
+                .map(|(class, lists)| {
+                    let list = &lists[rest % lists.len()];
+                    rest /= lists.len();
+                    (*class, list.as_slice())
+                })
+                .collect();
+            let bases_of = |class: ModuleName| match chosen.iter().find(|(c, _)| *c == class) {
+                Some((_, list)) => Some(*list),
+                None => self.bases.get(&class).map(Vec::as_slice),
+            };
+            visit(&linearize(
+                &bases_of,
+                *class_fqn,
+                &mut AHashMap::new(),
+                &mut Vec::new(),
+            ));
+        }
+    }
+}
+
+/// Combinations of base lists `ClassHierarchy::for_each_linearization` enumerates.
+const MAX_ORDERS: usize = 64;
+
+fn linearize<'b>(
+    bases_of: &impl Fn(ModuleName) -> Option<&'b [ModuleName]>,
     class: ModuleName,
     memo: &mut AHashMap<ModuleName, Vec<ModuleName>>,
     on_path: &mut Vec<ModuleName>,
@@ -47,7 +122,7 @@ fn linearize(
     if on_path.contains(&class) {
         return vec![class];
     }
-    let bases = match class_bases.get(&class) {
+    let bases = match bases_of(class) {
         Some(bases) if !bases.is_empty() => bases,
         _ => return vec![class],
     };
@@ -55,10 +130,10 @@ fn linearize(
     on_path.push(class);
     let mut sequences: Vec<Vec<ModuleName>> = bases
         .iter()
-        .map(|base| linearize(class_bases, *base, memo, on_path))
+        .map(|base| linearize(bases_of, *base, memo, on_path))
         .collect();
     on_path.pop();
-    sequences.push(bases.clone());
+    sequences.push(bases.to_vec());
 
     let mut result = vec![class];
     for candidate in c3_merge(sequences) {
@@ -189,5 +264,76 @@ mod tests {
         assert!(mro.contains(&mn("A")));
         assert!(mro.contains(&mn("B")));
         assert_eq!(mro.iter().filter(|&&c| c == mn("A")).count(), 1);
+    }
+
+    #[test]
+    fn a_class_with_two_base_lists_has_an_order_for_each() {
+        let hierarchy = ClassHierarchy {
+            bases: bases(&[("Sub", &["Base"]), ("Base", &["Calm", "Loud"])]),
+            variants: AHashMap::from_iter([(
+                mn("Base"),
+                vec![vec![mn("Calm"), mn("Loud")], vec![mn("Loud"), mn("Calm")]],
+            )]),
+            ..ClassHierarchy::default()
+        };
+        let linearizations = |class: &str| {
+            let mut orders = Vec::new();
+            hierarchy.for_each_linearization(&mn(class), |mro| orders.push(mro.to_vec()));
+            orders
+        };
+        assert_eq!(
+            linearizations("Sub"),
+            vec![
+                vec![mn("Sub"), mn("Base"), mn("Calm"), mn("Loud")],
+                vec![mn("Sub"), mn("Base"), mn("Loud"), mn("Calm")],
+            ],
+        );
+        assert_eq!(
+            linearizations("Calm"),
+            vec![vec![mn("Calm")]],
+            "a class off every conflicted MRO has its one order"
+        );
+    }
+
+    #[test]
+    fn every_combination_of_two_differently_defined_classes_has_an_order() {
+        let hierarchy = ClassHierarchy {
+            bases: bases(&[("Sub", &["X"]), ("X", &["S", "Y"]), ("Y", &["T", "U"])]),
+            variants: AHashMap::from_iter([
+                (mn("X"), vec![vec![mn("S"), mn("Y")], vec![mn("Y")]]),
+                (mn("Y"), vec![vec![mn("T"), mn("U")], vec![mn("U")]]),
+            ]),
+            ..ClassHierarchy::default()
+        };
+        let mut orders = Vec::new();
+        hierarchy.for_each_linearization(&mn("Sub"), |mro| orders.push(mro.to_vec()));
+        assert!(
+            orders.contains(&vec![mn("Sub"), mn("X"), mn("Y"), mn("U")]),
+            "the order taking the short list of both classes is missing: {orders:?}"
+        );
+    }
+
+    #[test]
+    fn past_max_orders_any_ancestor_may_be_the_nearest() {
+        // A chain of seven classes, each with two base lists: 128 combinations.
+        let chain: Vec<ModuleName> = (0..=7).map(|i| mn(&format!("C{i}"))).collect();
+        let mut hierarchy = ClassHierarchy::default();
+        for i in 0..7 {
+            let (next, extra) = (chain[i + 1], mn(&format!("Z{i}")));
+            hierarchy.bases.insert(chain[i], vec![extra, next]);
+            hierarchy
+                .variants
+                .insert(chain[i], vec![vec![extra, next], vec![next]]);
+        }
+        let mro = c3_linearize(&hierarchy.bases, &chain[0]);
+        let mut orders = Vec::new();
+        hierarchy.for_each_linearization(&chain[0], |order| orders.push(order.to_vec()));
+        let expected: Vec<Vec<ModuleName>> = std::iter::once(vec![chain[0]])
+            .chain(mro[1..].iter().map(|ancestor| vec![chain[0], *ancestor]))
+            .collect();
+        assert_eq!(
+            orders, expected,
+            "each ancestor is offered as the nearest, and so is none"
+        );
     }
 }

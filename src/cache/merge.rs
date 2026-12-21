@@ -32,6 +32,7 @@ use crate::hasher::HashMapExt;
 use crate::hasher::HashSetExt;
 use crate::module_safety::FunctionSafetyInfo;
 use crate::module_safety::SafetyResult;
+use crate::mro::ClassHierarchy;
 
 impl LibraryCache {
     /// Propagate function_safety entries through re-exports and assigned aliases.
@@ -153,7 +154,7 @@ impl LibraryCache {
         for dep in dep_caches {
             self.modules.extend(dep.modules);
             re_export_batches.push(dep.exports.re_exports);
-            fold_fqn_lists(&mut merged.class_bases, dep.class_bases);
+            merged.class_bases.fold(dep.class_bases);
             fold_metaclasses(&mut merged.class_metaclasses, dep.class_metaclasses);
             fold_constructor_callees(&mut merged.constructor_callees, dep.constructor_callees);
             self.class_properties.extend(dep.class_properties);
@@ -207,17 +208,6 @@ impl LibraryCache {
             }
         }
         modules.truncate(write + 1);
-    }
-}
-
-/// Fold one library's `(class FQN, metaclass)` pairs, keeping every metaclass a class
-/// was recorded with: two files can define one class differently.
-pub(super) fn fold_metaclasses(
-    merged: &mut AHashMap<ModuleName, Vec<ModuleName>>,
-    entries: Vec<(ModuleName, ModuleName)>,
-) {
-    for (class_fqn, metaclass) in entries {
-        merged.entry(class_fqn).or_default().push(metaclass);
     }
 }
 
@@ -377,23 +367,88 @@ pub(super) fn retain_unverified_errors(
         .retain(|e| !e.kind.could_be_caused_by_missing_import() || !is_verified_safe(e));
     safety.errors.len() < before
 }
-/// Fold one library's `(class FQN, bases)` pairs into a lookup map, merging any
-/// FQN contributed by more than one library (e.g. a stub and the real module,
-/// or overlapping targets). Bases are unioned preserving first-seen order so the
-/// result is independent of dep-cache fold order — a bare `collect()` would
-/// instead keep whichever tuple landed last.
-pub(super) fn fold_fqn_lists(
-    merged: &mut AHashMap<ModuleName, Vec<ModuleName>>,
-    entries: Vec<(ModuleName, Vec<ModuleName>)>,
-) {
-    merged.reserve(entries.len());
-    for (class_fqn, bases) in entries {
-        let existing = merged.entry(class_fqn).or_default();
-        for base in bases {
-            if !existing.contains(&base) {
-                existing.push(base);
+/// `(class FQN, bases)` pairs folded across libraries (e.g. a stub and the real module,
+/// or overlapping targets).
+#[derive(Default)]
+pub(crate) struct ClassBases {
+    /// The first list recorded for each class.
+    first: AHashMap<ModuleName, Vec<ModuleName>>,
+    /// Every distinct list of a class recorded with more than one.
+    conflicts: AHashMap<ModuleName, Vec<Vec<ModuleName>>>,
+}
+
+impl ClassBases {
+    pub(super) fn fold(&mut self, entries: Vec<(ModuleName, Vec<ModuleName>)>) {
+        self.first.reserve(entries.len());
+        for (class_fqn, bases) in entries {
+            match self.first.entry(class_fqn) {
+                Entry::Vacant(slot) => {
+                    slot.insert(bases);
+                }
+                Entry::Occupied(slot) => {
+                    if *slot.get() != bases {
+                        self.conflicts
+                            .entry(class_fqn)
+                            .or_insert_with(|| vec![slot.get().clone()])
+                            .push(bases);
+                    }
+                }
             }
         }
+    }
+
+    /// Builds the merged hierarchy, renaming each base to its definition (`definition_of`).
+    /// A class recorded with several distinct base lists gets their union as its bases (longest
+    /// list first, ties in sorted order) and keeps every list as a variant, so the result does
+    /// not depend on the order the libraries were folded in.
+    pub(super) fn into_hierarchy(
+        self,
+        definition_of: impl Fn(ModuleName) -> ModuleName,
+    ) -> ClassHierarchy {
+        let rename = |bases: &mut Vec<ModuleName>| {
+            let mut renamed = false;
+            for base in bases.iter_mut() {
+                let definition = definition_of(*base);
+                renamed |= definition != *base;
+                *base = definition;
+            }
+            // Two libraries can name one base through different re-exports.
+            if renamed {
+                let mut seen = AHashSet::default();
+                bases.retain(|base| seen.insert(*base));
+            }
+        };
+        let Self {
+            first: mut bases,
+            conflicts,
+        } = self;
+        bases.values_mut().for_each(rename);
+        let mut variants = AHashMap::default();
+        for (class_fqn, mut lists) in conflicts {
+            lists.iter_mut().for_each(rename);
+            lists.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+            lists.dedup();
+            let mut union: Vec<ModuleName> = Vec::new();
+            for list in &lists {
+                extend_deduped(&mut union, list.clone());
+            }
+            bases.insert(class_fqn, union);
+            if lists.len() > 1 {
+                variants.insert(class_fqn, lists);
+            }
+        }
+        ClassHierarchy { bases, variants }
+    }
+}
+
+/// Fold one library's `(class FQN, metaclass)` pairs, keeping every metaclass a class
+/// was recorded with: two files can define one class differently.
+pub(super) fn fold_metaclasses(
+    merged: &mut AHashMap<ModuleName, Vec<ModuleName>>,
+    entries: Vec<(ModuleName, ModuleName)>,
+) {
+    for (class_fqn, metaclass) in entries {
+        merged.entry(class_fqn).or_default().push(metaclass);
     }
 }
 
@@ -422,8 +477,8 @@ pub(super) fn fold_constructor_callees(
     }
 }
 /// Fold accumulated `(class FQN, property names)` pairs into a lookup set,
-/// unioning FQNs contributed by more than one library for the same reason
-/// [`merge_class_bases`] does.
+/// unioning FQNs contributed by more than one library (e.g. a stub and the real
+/// module).
 pub(super) fn merge_class_properties(
     entries: Vec<(ModuleName, Vec<String>)>,
 ) -> AHashMap<ModuleName, AHashSet<String>> {
@@ -504,15 +559,26 @@ mod tests {
         let base_b = ModuleName::from_str("pkg.mod.B");
 
         // Two libraries contribute `pkg.mod.C`: a duplicate base and a new one.
-        let mut merged = AHashMap::new();
-        fold_fqn_lists(&mut merged, vec![(c, vec![base_a])]);
-        fold_fqn_lists(&mut merged, vec![(c, vec![base_a, base_b])]);
+        for (first, second) in [
+            (vec![base_a], vec![base_b, base_a]),
+            (vec![base_b, base_a], vec![base_a]),
+        ] {
+            let mut bases = ClassBases::default();
+            bases.fold(vec![(c, first)]);
+            bases.fold(vec![(c, second)]);
 
-        assert_eq!(
-            merged.get(&c),
-            Some(&vec![base_a, base_b]),
-            "duplicate FQN base lists union preserving first-seen order, not last-wins",
-        );
+            let hierarchy = bases.into_hierarchy(|base| base);
+            assert_eq!(
+                hierarchy.bases.get(&c),
+                Some(&vec![base_b, base_a]),
+                "duplicate FQN base lists union longest first, in either fold order",
+            );
+            assert_eq!(
+                hierarchy.variants.get(&c),
+                Some(&vec![vec![base_b, base_a], vec![base_a]]),
+                "each list is kept for the lookups that take the nearest definition",
+            );
+        }
     }
 
     #[test]

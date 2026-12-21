@@ -41,6 +41,56 @@ mod tests {
     }
 
     #[test]
+    fn a_registering_base_counts_in_every_cache_order_whatever_the_base_names() {
+        for (quiet, loud) in [("Quiet", "Loud"), ("Calm", "Loud")] {
+            let bases = format!(
+                "registry = []\nclass {quiet}:\n    def __init_subclass__(cls):\n        pass\nclass {loud}:\n    def __init_subclass__(cls):\n        registry.append(cls)\n"
+            );
+            let quiet_first = format!(
+                "from bases import {quiet}, {loud}\nclass Base({quiet}, {loud}):\n    pass\n"
+            );
+            let loud_first = format!(
+                "from bases import {quiet}, {loud}\nclass Base({loud}, {quiet}):\n    pass\n"
+            );
+            let run = assert_every_order_agrees(&[
+                vec![("bases", bases.as_str())],
+                vec![("pkg", quiet_first.as_str())],
+                vec![("pkg", loud_first.as_str())],
+                vec![("app", "from pkg import Base\nclass Sub(Base):\n    pass\n")],
+            ]);
+            assert!(
+                !is_lazy_eligible(&run, "app"),
+                "{quiet}/{loud}: the `pkg` that lists `{loud}` first registers `Sub`"
+            );
+        }
+    }
+
+    #[test]
+    fn a_registering_inherited_method_counts_in_every_cache_order_whatever_the_base_names() {
+        for (quiet, loud) in [("Quiet", "Loud"), ("Calm", "Loud")] {
+            let bases = format!(
+                "registry = []\nclass {quiet}:\n    @classmethod\n    def setup(cls):\n        pass\nclass {loud}:\n    @classmethod\n    def setup(cls):\n        registry.append(cls)\n"
+            );
+            let quiet_first = format!(
+                "from bases import {quiet}, {loud}\nclass Base({quiet}, {loud}):\n    pass\n"
+            );
+            let loud_first = format!(
+                "from bases import {quiet}, {loud}\nclass Base({loud}, {quiet}):\n    pass\n"
+            );
+            let run = assert_every_order_agrees(&[
+                vec![("bases", bases.as_str())],
+                vec![("pkg", quiet_first.as_str())],
+                vec![("pkg", loud_first.as_str())],
+                vec![("app", "from pkg import Base\nBase.setup()\n")],
+            ]);
+            assert!(
+                !is_lazy_eligible(&run, "app"),
+                "{quiet}/{loud}: the `pkg` that lists `{loud}` first makes `Base.setup` register"
+            );
+        }
+    }
+
+    #[test]
     fn a_conflicting_mutated_param_position_matches_in_every_cache_order() {
         let run = assert_every_order_agrees(&[
             vec![("config", "settings = object()\n")],

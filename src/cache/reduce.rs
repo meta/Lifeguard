@@ -35,9 +35,9 @@ use crate::cache::artifact::CachedSafety;
 use crate::cache::artifact::ConstructorCallees;
 use crate::cache::artifact::LibraryCache;
 use crate::cache::main_guard::drop_main_guarded;
+use crate::cache::merge::ClassBases;
 use crate::cache::merge::dedupe_implicit_imports;
 use crate::cache::merge::fold_constructor_callees;
-use crate::cache::merge::fold_fqn_lists;
 use crate::cache::merge::fold_metaclasses;
 use crate::cache::merge::merge_class_properties;
 use crate::cache::merge::retain_unverified_errors;
@@ -52,7 +52,7 @@ use crate::imports::ImportGraph;
 use crate::imports::resolve_to_known_module;
 use crate::module_safety::FunctionSafety;
 use crate::module_safety::FunctionSafetyInfo;
-use crate::mro::c3_linearize;
+use crate::mro::ClassHierarchy;
 use crate::names::enclosing_module;
 use crate::project::METACLASS_CREATION_METHODS;
 use crate::pyrefly::sys_info::PythonVersion;
@@ -65,6 +65,7 @@ use crate::resolution::unknown_class_creation_errors;
 use crate::resolution::unqualified_index_key;
 use crate::runner::warn_unknown_main_module;
 use crate::safety_resolver::DecoratorVerdictMap;
+use crate::safety_resolver::InheritedVerdictMap;
 use crate::safety_resolver::ReExportTargets;
 use crate::safety_resolver::SafetyResolver;
 use crate::traits::ModuleNameExt;
@@ -88,7 +89,7 @@ pub struct ReduceWorkspace {
 /// it, and nothing here is ever written back out.
 #[derive(Default)]
 pub struct MergedClassFacts {
-    pub(super) class_bases: AHashMap<ModuleName, Vec<ModuleName>>,
+    pub(super) class_bases: ClassBases,
     pub(super) class_metaclasses: AHashMap<ModuleName, Vec<ModuleName>>,
     pub(super) constructor_callees: AHashMap<ModuleName, ConstructorCallees>,
 }
@@ -306,7 +307,8 @@ struct ResolutionContext<'a> {
     /// Module -> the targets its missing and ambiguous imports newly resolved to.
     resolved_by_module: &'a AHashMap<ModuleName, AHashSet<ModuleName>>,
     func_safety_by_module: &'a AHashMap<ModuleName, AHashMap<String, FunctionSafetyInfo>>,
-    class_bases: &'a AHashMap<ModuleName, Vec<ModuleName>>,
+    hierarchy: &'a ClassHierarchy,
+    inherited: &'a InheritedVerdictMap<'a>,
     constructor_callees: &'a AHashMap<ModuleName, ConstructorCallees>,
     reexport_targets: &'a ReExportTargets<'a>,
     graph_only_stubs: &'a AHashSet<ModuleName>,
@@ -320,9 +322,8 @@ impl<'a> ResolutionContext<'a> {
         globally_safe: &'a AHashSet<String>,
     ) -> SafetyResolver<'a> {
         SafetyResolver::with_safe_index(modules, self.func_safety_by_module, globally_safe)
-            .with_class_bases(self.class_bases)
+            .with_inherited(self.inherited)
             .with_constructor_callees(self.constructor_callees)
-            .with_mro_modules(self.module_names)
             .with_reexport_targets(self.reexport_targets)
             .with_graph_only_stubs(self.graph_only_stubs)
     }
@@ -528,7 +529,7 @@ impl LibraryCache {
             DecoratorVerdictMap::new(ctx.module_names, ctx.func_safety_by_module);
         let whole_program = decorator_verdicts
             .resolver(&outcome.globally_safe)
-            .with_class_bases(ctx.class_bases)
+            .with_inherited(ctx.inherited)
             .with_constructor_callees(ctx.constructor_callees)
             .with_reexport_targets(ctx.reexport_targets)
             .with_graph_only_stubs(ctx.graph_only_stubs);
@@ -669,47 +670,56 @@ impl LibraryCache {
                 let verdict = ctx.func_safety_by_module.get(&module)?.get(&key)?.verdict;
                 Some((module, format!("{}.{key}", module.as_str()), verdict))
             };
-        let mro = |class: &ModuleName| -> Vec<ModuleName> {
-            if ctx
-                .class_bases
-                .get(class)
-                .is_some_and(|bases| !bases.is_empty())
-            {
-                c3_linearize(ctx.class_bases, class)
-            } else {
-                vec![*class]
-            }
-        };
+        let hierarchy = ctx.hierarchy;
+        let mut metaclass_callees: AHashMap<ModuleName, Vec<_>> = AHashMap::new();
+        for metaclass in class_metaclasses.values().flatten() {
+            metaclass_callees.entry(*metaclass).or_insert_with(|| {
+                let mut callees = Vec::new();
+                hierarchy.for_each_linearization(metaclass, |metaclass_mro| {
+                    callees.extend(METACLASS_CREATION_METHODS.iter().filter_map(|method| {
+                        metaclass_mro
+                            .iter()
+                            .find_map(|class| defined(class, method))
+                    }));
+                });
+                callees
+            });
+        }
 
         self.modules.par_iter_mut().for_each(|module| {
             let CachedSafety::Ok(ref mut safety) = module.safety else {
                 return;
             };
             for candidate in &module.subclass_candidates {
-                let class_mro = mro(&candidate.class);
-                let metaclass_callees: Vec<_> = class_mro
-                    .iter()
-                    .find_map(|class| class_metaclasses.get(class))
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|metaclass| {
-                        let metaclass_mro = mro(metaclass);
-                        METACLASS_CREATION_METHODS
+                // A class defined differently in two libraries has an order for each, and
+                // any of them may be the one that runs.
+                let mut metaclasses = Vec::new();
+                let mut init_subclass = Vec::new();
+                hierarchy.for_each_linearization(&candidate.class, |class_mro| {
+                    metaclasses.extend(
+                        class_mro
                             .iter()
-                            .filter_map(|method| {
-                                metaclass_mro
-                                    .iter()
-                                    .find_map(|class| defined(class, method))
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .collect();
-                let init_subclass = class_mro
-                    .iter()
-                    .skip(1)
-                    .find_map(|class| defined(class, "__init_subclass__"));
+                            .find_map(|class| class_metaclasses.get(class))
+                            .into_iter()
+                            .flatten(),
+                    );
+                    init_subclass.extend(
+                        class_mro
+                            .iter()
+                            .skip(1)
+                            .find_map(|class| defined(class, "__init_subclass__")),
+                    );
+                });
+                metaclasses.sort_unstable();
+                metaclasses.dedup();
+                let callees = metaclasses
+                    .into_iter()
+                    .filter_map(|metaclass| metaclass_callees.get(metaclass))
+                    .flatten()
+                    .cloned()
+                    .chain(init_subclass);
 
-                for (owner, callee, verdict) in metaclass_callees.into_iter().chain(init_subclass) {
+                for (owner, callee, verdict) in callees {
                     // `UnsafeIfImported` is non-blocking only in the module defining it.
                     let non_blocking = verdict.is_safe()
                         || (verdict == FunctionSafety::UnsafeIfImported && owner == module.name);
@@ -878,7 +888,7 @@ impl LibraryCache {
         let module_names: AHashSet<ModuleName> = self.modules.iter().map(|m| m.name).collect();
 
         let mut class_bases = merged.class_bases;
-        fold_fqn_lists(&mut class_bases, std::mem::take(&mut self.class_bases));
+        class_bases.fold(std::mem::take(&mut self.class_bases));
         let mut class_metaclasses = merged.class_metaclasses;
         fold_metaclasses(
             &mut class_metaclasses,
@@ -911,11 +921,8 @@ impl LibraryCache {
         // re-export: the map could not follow it.
         let definition_of =
             |name: ModuleName| resolve_reexported_name(name, &module_names, &reexport_targets);
-        for bases in class_bases.values_mut() {
-            for base in bases.iter_mut() {
-                *base = definition_of(*base);
-            }
-        }
+        let hierarchy = class_bases.into_hierarchy(definition_of);
+        let class_bases = &hierarchy.bases;
         for metaclasses in class_metaclasses.values_mut() {
             for metaclass in metaclasses.iter_mut() {
                 *metaclass = definition_of(*metaclass);
@@ -925,7 +932,7 @@ impl LibraryCache {
         }
 
         let unknown_class_creations = self.unknown_class_creations(
-            &class_bases,
+            class_bases,
             &reexport_targets,
             &module_names,
             graph_only_stubs,
@@ -940,6 +947,7 @@ impl LibraryCache {
 
         // A library's map only sees its own packages' bindings; the merged cache has all of them.
         let package_bindings = self.package_bound_implicit_imports(&exports.re_exports);
+        let inherited = InheritedVerdictMap::new(&hierarchy, &module_names, &func_safety_by_module);
         let resolved_by_module: AHashMap<ModuleName, AHashSet<ModuleName>> = self
             .modules
             .par_iter_mut()
@@ -989,9 +997,8 @@ impl LibraryCache {
                 let caller = module.name;
                 if let CachedSafety::Ok(ref mut safety) = module.safety {
                     let resolver = SafetyResolver::new(&resolved_modules, &func_safety_by_module)
-                        .with_class_bases(&class_bases)
+                        .with_inherited(&inherited)
                         .with_constructor_callees(&constructor_callees)
-                        .with_mro_modules(&module_names)
                         .with_reexport_targets(&reexport_targets)
                         .with_graph_only_stubs(graph_only_stubs);
                     // A recorded constructor callee outranks the class's
@@ -1040,17 +1047,19 @@ impl LibraryCache {
                 }));
             }
         }
+        let inherited = InheritedVerdictMap::new(&hierarchy, &module_names, &func_safety_by_module);
         let ctx = ResolutionContext {
             module_names: &module_names,
             resolved_by_module: &resolved_by_module,
             func_safety_by_module: &func_safety_by_module,
-            class_bases: &class_bases,
+            hierarchy: &hierarchy,
+            inherited: &inherited,
             constructor_callees: &constructor_callees,
             reexport_targets: &reexport_targets,
             graph_only_stubs,
         };
         self.apply_class_creations(&ctx, &class_metaclasses);
-        self.apply_subclass_registrations(&class_bases, unknown_class_creations, |base| {
+        self.apply_subclass_registrations(class_bases, unknown_class_creations, |base| {
             resolve_reexported_name(base, &module_names, &reexport_targets)
         });
         self.finalize_resolution(&ctx, &outcome);
@@ -1194,7 +1203,9 @@ mod tests {
         .into_iter()
         .collect();
 
-        let resolver = SafetyResolver::new(&modules, &by_module).with_class_bases(&class_bases);
+        let class_bases = ClassHierarchy::from(class_bases);
+        let inherited = InheritedVerdictMap::new(&class_bases, &modules, &by_module);
+        let resolver = SafetyResolver::new(&modules, &by_module).with_inherited(&inherited);
         assert!(
             resolver.is_call_verified_safe("sub.Sub.method"),
             "an inherited method resolves to the defining base's Safe verdict via the MRO",
@@ -1241,7 +1252,9 @@ mod tests {
         .into_iter()
         .collect();
 
-        let resolver = SafetyResolver::new(&modules, &by_module).with_class_bases(&class_bases);
+        let class_bases = ClassHierarchy::from(class_bases);
+        let inherited = InheritedVerdictMap::new(&class_bases, &modules, &by_module);
+        let resolver = SafetyResolver::new(&modules, &by_module).with_inherited(&inherited);
         assert!(
             !resolver.is_call_verified_safe("sub.Sub.method"),
             "an own Unsafe override shadows the base's Safe verdict; the MRO must not be walked",
@@ -1290,7 +1303,9 @@ mod tests {
         .into_iter()
         .collect();
 
-        let resolver = SafetyResolver::new(&modules, &by_module).with_class_bases(&class_bases);
+        let class_bases = ClassHierarchy::from(class_bases);
+        let inherited = InheritedVerdictMap::new(&class_bases, &modules, &by_module);
+        let resolver = SafetyResolver::new(&modules, &by_module).with_inherited(&inherited);
         assert!(
             !resolver.is_call_verified_safe("m.D.method"),
             "diamond method resolves via C3 to the Unsafe right-branch override, not the Safe ancestor",

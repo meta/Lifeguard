@@ -31,7 +31,7 @@ use crate::hasher::AHashSet;
 use crate::hasher::FixedState;
 use crate::module_safety::FunctionSafety;
 use crate::module_safety::FunctionSafetyInfo;
-use crate::mro::c3_linearize;
+use crate::mro::ClassHierarchy;
 use crate::names::enclosing_module;
 use crate::traits::ModuleNameExt;
 
@@ -82,6 +82,60 @@ impl<'a> DecoratorVerdictMap<'a> {
     }
 }
 
+/// What each `Class.method` inherits, memoized: one lookup can run up to 64
+/// linearizations. It answers from the facts it holds, whichever resolver asks.
+pub(crate) struct InheritedVerdictMap<'a> {
+    hierarchy: &'a ClassHierarchy,
+    /// Every module in the merge, which ancestors resolve against.
+    modules: &'a AHashSet<ModuleName>,
+    by_module: &'a AHashMap<ModuleName, AHashMap<String, FunctionSafetyInfo>>,
+    entries: DashMap<(ModuleName, String), Inherited, FixedState>,
+}
+
+impl<'a> InheritedVerdictMap<'a> {
+    pub(crate) fn new(
+        hierarchy: &'a ClassHierarchy,
+        modules: &'a AHashSet<ModuleName>,
+        by_module: &'a AHashMap<ModuleName, AHashMap<String, FunctionSafetyInfo>>,
+    ) -> Self {
+        Self {
+            hierarchy,
+            modules,
+            by_module,
+            entries: DashMap::default(),
+        }
+    }
+
+    fn get(&self, class_fqn: ModuleName, method: &str) -> Inherited {
+        let key = (class_fqn, method.to_owned());
+        if let Some(inherited) = self.entries.get(&key) {
+            return *inherited;
+        }
+        let inherited = self.resolve(class_fqn, method);
+        self.entries.insert(key, inherited);
+        inherited
+    }
+
+    /// Resolve `method` up each MRO `class_fqn` may have, to the first ancestor, in C3
+    /// method resolution order, that defines an exact `Base.method` entry, and join what
+    /// every MRO finds. `class_fqn` itself is skipped — its own method is the caller's.
+    fn resolve(&self, class_fqn: ModuleName, method: &str) -> Inherited {
+        let nearest = |mro: &[ModuleName]| {
+            mro.iter().skip(1).find_map(|ancestor| {
+                let candidate = ancestor.append_str(method);
+                let (bmod, blocal) = split_at_module_in(self.modules, candidate.as_str())?;
+                Some(self.by_module.get(&bmod)?.get(blocal)?.verdict)
+            })
+        };
+        let mut verdict: Option<Inherited> = None;
+        self.hierarchy.for_each_linearization(&class_fqn, |mro| {
+            let found = Inherited::from(nearest(mro));
+            verdict = Some(verdict.map_or(found, |seen| seen.join(found)));
+        });
+        verdict.unwrap_or(Inherited::Undefined)
+    }
+}
+
 /// The merged per-function verdicts plus the module set they resolve against —
 /// shared context for reduce-time error clearing and promotion.
 ///
@@ -97,14 +151,12 @@ pub(crate) struct SafetyResolver<'a> {
     /// Caches `scan_unqualified_decorator_safe` by name, so its O(modules) scan
     /// runs once per distinct decorator instead of once per call site.
     decorator_verdicts: Option<&'a DecoratorVerdictMap<'a>>,
-    /// Class FQN -> base FQNs, enabling MRO resolution of inherited
-    /// `Class.method` calls when there is no exact method verdict.
-    class_bases: Option<&'a AHashMap<ModuleName, Vec<ModuleName>>>,
+    /// Enables MRO resolution of inherited `Class.method` calls when there is no
+    /// exact method verdict.
+    inherited: Option<&'a InheritedVerdictMap<'a>>,
     /// Map-phase-resolved constructor callees, keyed by class FQN. When present
     /// for a class, these replace re-deriving its constructor method set.
     constructor_callees: Option<&'a AHashMap<ModuleName, ConstructorCallees>>,
-    /// Every module in the merge, used only to resolve MRO ancestors.
-    mro_modules: Option<&'a AHashSet<ModuleName>>,
     /// Re-export alias -> what it imports, so a decorator named through an alias
     /// is checked where its nested functions are defined.
     reexport_targets: Option<&'a ReExportTargets<'a>>,
@@ -127,9 +179,8 @@ impl<'a> SafetyResolver<'a> {
             by_module,
             globally_safe: None,
             decorator_verdicts: None,
-            class_bases: None,
+            inherited: None,
             constructor_callees: None,
-            mro_modules: None,
             reexport_targets: None,
             graph_only_stubs: None,
         }
@@ -146,20 +197,15 @@ impl<'a> SafetyResolver<'a> {
             by_module,
             globally_safe: Some(globally_safe),
             decorator_verdicts: None,
-            class_bases: None,
+            inherited: None,
             constructor_callees: None,
-            mro_modules: None,
             reexport_targets: None,
             graph_only_stubs: None,
         }
     }
 
-    /// Attach class base edges.
-    pub(crate) fn with_class_bases(
-        mut self,
-        class_bases: &'a AHashMap<ModuleName, Vec<ModuleName>>,
-    ) -> Self {
-        self.class_bases = Some(class_bases);
+    pub(crate) fn with_inherited(mut self, inherited: &'a InheritedVerdictMap<'a>) -> Self {
+        self.inherited = Some(inherited);
         self
     }
 
@@ -169,11 +215,6 @@ impl<'a> SafetyResolver<'a> {
         constructor_callees: &'a AHashMap<ModuleName, ConstructorCallees>,
     ) -> Self {
         self.constructor_callees = Some(constructor_callees);
-        self
-    }
-
-    pub(crate) fn with_mro_modules(mut self, modules: &'a AHashSet<ModuleName>) -> Self {
-        self.mro_modules = Some(modules);
         self
     }
 
@@ -214,25 +255,16 @@ impl<'a> SafetyResolver<'a> {
         current
     }
 
-    /// Resolve `local` = `Class.method` (or `Outer.Inner.method`) up the MRO of
-    /// `module`.`Class`: return the verdict of the first ancestor, in C3 method
-    /// resolution order, that defines an exact `Base.method` entry, or `None` if
-    /// no reachable ancestor defines it. `Class` itself is skipped — its own
-    /// method is checked by the caller before falling back to the MRO.
-    fn mro_method_verdict(&self, module: &ModuleName, local: &str) -> Option<FunctionSafety> {
-        let class_bases = self.class_bases?;
-        let (class_local, method) = local.rsplit_once('.')?;
-        let class_fqn = module.append_str(class_local);
-        let ancestor_modules = self.mro_modules.unwrap_or(self.modules);
-        for ancestor in c3_linearize(class_bases, &class_fqn).iter().skip(1) {
-            let candidate = ancestor.append_str(method);
-            if let Some((bmod, blocal)) = split_at_module_in(ancestor_modules, candidate.as_str()) {
-                if let Some(info) = self.by_module.get(&bmod).and_then(|fs| fs.get(blocal)) {
-                    return Some(info.verdict);
-                }
-            }
-        }
-        None
+    /// What `local` = `Class.method` (or `Outer.Inner.method`) inherits; see
+    /// [`InheritedVerdictMap::resolve`].
+    fn mro_method_verdict(&self, module: &ModuleName, local: &str) -> Inherited {
+        let Some(inherited) = self.inherited else {
+            return Inherited::Undefined;
+        };
+        let Some((class_local, method)) = local.rsplit_once('.') else {
+            return Inherited::Undefined;
+        };
+        inherited.get(module.append_str(class_local), method)
     }
 
     /// The longest prefix of `func_name` naming a module in `self.modules`,
@@ -261,18 +293,20 @@ impl<'a> SafetyResolver<'a> {
     }
 
     /// Whether `module`.`local` is verified safe: its own entry when it has one,
-    /// otherwise where it is defined, or the nearest definition up that MRO.
+    /// otherwise where it is defined, or what every MRO of its class inherits.
     fn qualified_safe(&self, module: &ModuleName, local: &str) -> bool {
         if let Some(verdict) = self.own_verdict(module, local) {
             return verdict.is_safe();
         }
         let (target_module, target_local) = self.reexport_definition(*module, local);
-        match self
-            .own_verdict(&target_module, target_local)
-            .or_else(|| self.mro_method_verdict(&target_module, target_local))
-        {
-            Some(verdict) => verdict.is_safe(),
-            None => self.reexports_non_definition((*module, local), (target_module, target_local)),
+        if let Some(verdict) = self.own_verdict(&target_module, target_local) {
+            return verdict.is_safe();
+        }
+        match self.mro_method_verdict(&target_module, target_local) {
+            Inherited::Undefined => {
+                self.reexports_non_definition((*module, local), (target_module, target_local))
+            }
+            inherited => inherited.is_safe(),
         }
     }
 
@@ -323,7 +357,7 @@ impl<'a> SafetyResolver<'a> {
         let target = self.reexport_definition(*module, local);
         let non_definition = self.own_verdict(module, local).is_none()
             && self.own_verdict(&target.0, target.1).is_none()
-            && self.mro_method_verdict(&target.0, target.1).is_none()
+            && self.mro_method_verdict(&target.0, target.1) == Inherited::Undefined
             && self.reexports_non_definition((*module, local), target);
         non_definition || self.decorator_safe_at(&target.0, target.1)
     }
@@ -492,6 +526,38 @@ impl<'a> SafetyResolver<'a> {
             }
             _ => None,
         }
+    }
+}
+
+/// What an inherited method resolves to across every MRO its class may have.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Inherited {
+    /// No order reaches a definition.
+    Undefined,
+    /// Every order reaches one; their concerns combined.
+    Defined(FunctionSafety),
+    /// Only some orders reach one, so the call cannot be verified.
+    Partly,
+}
+
+impl From<Option<FunctionSafety>> for Inherited {
+    fn from(found: Option<FunctionSafety>) -> Self {
+        found.map_or(Inherited::Undefined, Inherited::Defined)
+    }
+}
+
+impl Inherited {
+    /// Two orders' outcomes as one, whichever order they are visited in.
+    fn join(self, other: Inherited) -> Inherited {
+        match (self, other) {
+            (Inherited::Defined(a), Inherited::Defined(b)) => Inherited::Defined(a | b),
+            (Inherited::Undefined, Inherited::Undefined) => Inherited::Undefined,
+            _ => Inherited::Partly,
+        }
+    }
+
+    fn is_safe(self) -> bool {
+        matches!(self, Inherited::Defined(verdict) if verdict.is_safe())
     }
 }
 
@@ -729,14 +795,15 @@ mod tests {
         )]);
         let by_module = AHashMap::from_iter([(lib, lib_fns)]);
         let modules = AHashSet::from_iter([facade, lib]);
-        let class_bases = AHashMap::from_iter([(
+        let class_bases = ClassHierarchy::from(AHashMap::from_iter([(
             ModuleName::from_str("lib.SubRegistry"),
             vec![ModuleName::from_str("lib.BaseRegistry")],
-        )]);
+        )]));
         let targets: ReExportTargets =
             AHashMap::from_iter([((facade, "deco"), (lib, "SubRegistry.register"))]);
+        let inherited = InheritedVerdictMap::new(&class_bases, &modules, &by_module);
         let resolver = SafetyResolver::new(&modules, &by_module)
-            .with_class_bases(&class_bases)
+            .with_inherited(&inherited)
             .with_reexport_targets(&targets);
 
         assert!(
@@ -746,6 +813,101 @@ mod tests {
         assert!(
             !resolver.is_decorator_call_verified_safe("facade.deco"),
             "and so must `@facade.deco(...)`: an inherited method is a definition"
+        );
+    }
+
+    #[test]
+    fn an_inherited_method_one_base_list_cannot_reach_is_unverified() {
+        let lib = ModuleName::from_str("lib");
+        let sub = ModuleName::from_str("sub");
+        let by_module = AHashMap::from_iter([
+            (
+                lib,
+                AHashMap::from_iter([(
+                    "A.m".to_owned(),
+                    FunctionSafetyInfo::new(FunctionSafety::Safe),
+                )]),
+            ),
+            (sub, AHashMap::default()),
+        ]);
+        let modules = AHashSet::from_iter([lib, sub]);
+        let (base, a, external) = (
+            ModuleName::from_str("sub.Base"),
+            ModuleName::from_str("lib.A"),
+            ModuleName::from_str("ext.X"),
+        );
+        let class_bases = ClassHierarchy {
+            bases: AHashMap::from_iter([(base, vec![external, a])]),
+            variants: AHashMap::from_iter([(base, vec![vec![external], vec![a]])]),
+            ..ClassHierarchy::default()
+        };
+        let inherited = InheritedVerdictMap::new(&class_bases, &modules, &by_module);
+        let resolver = SafetyResolver::new(&modules, &by_module).with_inherited(&inherited);
+
+        assert!(
+            !resolver.is_call_verified_safe("sub.Base.m"),
+            "under `Base(ext.X)` the method comes from an unanalyzed base"
+        );
+    }
+
+    #[test]
+    fn orders_join_every_concern_in_either_order() {
+        let (unsafe_, if_imported) = (
+            Inherited::Defined(FunctionSafety::Unsafe),
+            Inherited::Defined(FunctionSafety::UnsafeIfImported),
+        );
+        let both = Inherited::Defined(FunctionSafety::Unsafe | FunctionSafety::UnsafeIfImported);
+        assert_eq!(unsafe_.join(if_imported), both);
+        assert_eq!(if_imported.join(unsafe_), both);
+        assert_eq!(
+            unsafe_.join(Inherited::Undefined),
+            Inherited::Partly,
+            "an order with no definition leaves the call unverified"
+        );
+    }
+
+    #[test]
+    fn a_reexport_of_an_inherited_method_one_base_list_cannot_reach_is_unverified() {
+        let (lib, sub, pkg) = (
+            ModuleName::from_str("lib"),
+            ModuleName::from_str("sub"),
+            ModuleName::from_str("pkg"),
+        );
+        let by_module = AHashMap::from_iter([
+            (
+                lib,
+                AHashMap::from_iter([(
+                    "A.m".to_owned(),
+                    FunctionSafetyInfo::new(FunctionSafety::Safe),
+                )]),
+            ),
+            (sub, AHashMap::default()),
+            (pkg, AHashMap::default()),
+        ]);
+        let modules = AHashSet::from_iter([lib, sub, pkg]);
+        let (base, a, external) = (
+            ModuleName::from_str("sub.Base"),
+            ModuleName::from_str("lib.A"),
+            ModuleName::from_str("ext.X"),
+        );
+        let class_bases = ClassHierarchy {
+            bases: AHashMap::from_iter([(base, vec![external, a])]),
+            variants: AHashMap::from_iter([(base, vec![vec![external], vec![a]])]),
+            ..ClassHierarchy::default()
+        };
+        let targets: ReExportTargets<'_> = AHashMap::from_iter([((pkg, "m"), (sub, "Base.m"))]);
+        let inherited = InheritedVerdictMap::new(&class_bases, &modules, &by_module);
+        let resolver = SafetyResolver::new(&modules, &by_module)
+            .with_inherited(&inherited)
+            .with_reexport_targets(&targets);
+
+        assert!(
+            !resolver.is_call_verified_safe("pkg.m"),
+            "`pkg.m` is `Base.m`, a method under `Base(lib.A)`, not a non-definition"
+        );
+        assert!(
+            !resolver.is_decorator_call_verified_safe("pkg.m"),
+            "as a decorator too"
         );
     }
 
