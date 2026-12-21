@@ -162,26 +162,35 @@ impl FunctionSafetyInfo {
     pub fn merge_ref(&mut self, other: &Self) -> bool {
         let before_verdict = self.verdict;
         let before_callees = self.missing_dep_callees.len();
-        let before_params = self.mutated_params.len();
         self.verdict.insert(other.verdict);
         self.missing_dep_callees
             .extend(other.missing_dep_callees.iter().copied());
-        self.extend_mutated_params(other.mutated_params.iter().cloned());
+        let params_changed = other.mutated_params.iter().fold(false, |changed, param| {
+            self.add_mutated_param(param) | changed
+        });
         self.verdict != before_verdict
             || self.missing_dep_callees.len() != before_callees
-            || self.mutated_params.len() != before_params
+            || params_changed
     }
 
-    fn extend_mutated_params(&mut self, params: impl IntoIterator<Item = MutatedParam>) {
-        for param in params {
-            if !self
-                .mutated_params
-                .iter()
-                .any(|existing| existing.name == param.name)
+    /// Record `param` as mutated, returning whether that was news. A parameter recorded
+    /// at two different positions (two definitions of one function) is `Unresolved`.
+    pub(crate) fn add_mutated_param(&mut self, param: &MutatedParam) -> bool {
+        match self
+            .mutated_params
+            .iter_mut()
+            .find(|existing| existing.name == param.name)
+        {
+            None => self.mutated_params.push(param.clone()),
+            Some(existing)
+                if existing.position == param.position
+                    || existing.position == ParamPosition::Unresolved =>
             {
-                self.mutated_params.push(param);
+                return false;
             }
+            Some(existing) => existing.position = ParamPosition::Unresolved,
         }
+        true
     }
 }
 

@@ -427,18 +427,10 @@ fn record_mutated_param(
         .or_default()
         .entry(forwarded.function.as_str().to_owned())
         .or_insert_with(|| FunctionSafetyInfo::new(FunctionSafety::Safe));
-    if info
-        .mutated_params
-        .iter()
-        .any(|param| param.name == forwarded.param)
-    {
-        return false;
-    }
-    info.mutated_params.push(MutatedParam {
+    info.add_mutated_param(&MutatedParam {
         name: forwarded.param,
         position: forwarded.position,
-    });
-    true
+    })
 }
 
 /// Finish the parameter-forwarding fixpoint `compute_mutated_params` leaves

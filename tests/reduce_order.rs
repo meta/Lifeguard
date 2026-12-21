@@ -1,0 +1,96 @@
+/*
+ * Copyright (c) Meta Platforms, Inc. and affiliates.
+ *
+ * This source code is licensed under the MIT license found in the
+ * LICENSE file in the root directory of this source tree.
+ */
+
+//! The reduce merges library caches in manifest order; two libraries that ship
+//! different files for one module must give the same verdicts in every order.
+
+#[cfg(test)]
+mod tests {
+    use itertools::Itertools;
+    use lifeguard::pyrefly::module_name::ModuleName;
+    use lifeguard::test_lib::PathRun;
+    use lifeguard::test_lib::assert_analyses_agree;
+    use lifeguard::test_lib::map_libraries;
+    use lifeguard::test_lib::verbose_test_options;
+
+    type Library<'a> = Vec<(&'a str, &'a str)>;
+
+    #[test]
+    fn a_conflicting_mutated_param_position_matches_in_every_cache_order() {
+        let run = assert_every_order_agrees(&[
+            vec![("config", "settings = object()\n")],
+            vec![("pkg", "def configure(a, b):\n    b.enabled = True\n")],
+            vec![("pkg", "def configure(b, a=None):\n    b.enabled = True\n")],
+            vec![(
+                "app",
+                "from pkg import configure\nfrom config import settings\nconfigure(settings, 0)\n",
+            )],
+        ]);
+        assert!(
+            !is_lazy_eligible(&run, "app"),
+            "one `pkg` mutates the first argument, which is the imported `settings`"
+        );
+    }
+
+    #[test]
+    fn a_conflicting_forwarded_param_position_matches_in_every_cache_order() {
+        let run = assert_every_order_agrees(&[
+            vec![("config", "settings = object()\n")],
+            vec![("mut", "def mutate(x):\n    x.enabled = True\n")],
+            vec![(
+                "pkg",
+                "from mut import mutate\ndef configure(a, b):\n    mutate(b)\n",
+            )],
+            vec![(
+                "pkg",
+                "from mut import mutate\ndef configure(b, a=None):\n    mutate(b)\n",
+            )],
+            vec![(
+                "app",
+                "from pkg import configure\nfrom config import settings\nconfigure(settings, 0)\n",
+            )],
+        ]);
+        assert!(
+            !is_lazy_eligible(&run, "app"),
+            "one `pkg` forwards the first argument, the imported `settings`, to a mutator"
+        );
+    }
+
+    /// Reduce `libraries` in every order and require one outcome; returns it. Each library
+    /// is mapped once, and orders differing only in which of two identical libraries comes
+    /// first are reduced once.
+    fn assert_every_order_agrees(libraries: &[Library<'_>]) -> PathRun {
+        let options = verbose_test_options();
+        let mapped = map_libraries(libraries);
+        let same_as: Vec<usize> = libraries
+            .iter()
+            .map(|library| libraries.iter().position(|other| other == library).unwrap())
+            .collect();
+        let identity: Vec<usize> = (0..libraries.len()).collect();
+        let expected = mapped.reduce(&identity, &options);
+        // The first permutation is the identity.
+        for order in (0..libraries.len())
+            .permutations(libraries.len())
+            .unique_by(|order| order.iter().map(|&i| same_as[i]).collect::<Vec<_>>())
+            .skip(1)
+        {
+            assert_analyses_agree(
+                &format!("order {order:?}"),
+                &expected,
+                &mapped.reduce(&order, &options),
+            );
+        }
+        expected
+    }
+
+    fn is_lazy_eligible(run: &PathRun, module: &str) -> bool {
+        run.analysis()
+            .output
+            .lazy_eligible
+            .contains_key(&ModuleName::from_str(module))
+    }
+}

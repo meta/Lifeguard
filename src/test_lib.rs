@@ -9,6 +9,7 @@ use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::fs;
 use std::num::NonZeroUsize;
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -1425,12 +1426,56 @@ fn run_incremental_on_sources(
             }
         })
         .collect();
+    reduce_caches(caches, options)
+}
+
+fn reduce_caches(caches: Vec<LibraryCache>, options: &Options) -> PathRun {
     let resolved = ReduceWorkspace::merge(caches, options.python_version)
         .expect("a parity fixture should produce at least one cache")
         .resolve(options.main_module);
     PathRun {
         analysis: LifeGuardAnalysis::from_resolved_cache(&resolved, options),
         module_errors: cached_module_errors(resolved.resolved_cache()),
+    }
+}
+
+/// Each library's cache, mapped once and written out the way Buck delivers it, so the
+/// same fixture can be reduced in many orders without re-running the map.
+pub struct MappedLibraries {
+    // Kept alive until every reduce has read the caches back.
+    _dir: TempDir,
+    paths: Vec<PathBuf>,
+}
+
+/// Map each of `groups` once, as `run_incremental_analysis_on_groups` does.
+pub fn map_libraries(groups: &[Vec<(&str, &str)>]) -> MappedLibraries {
+    let modules = groups.concat();
+    let fixture = ParityFixture::new(&modules);
+    let dir = TempDir::new().expect("create temp dir for caches");
+    let paths = groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| {
+            let path = dir.path().join(format!("shard-{index}.bin"));
+            build_library_cache(&fixture.shard_sources(group))
+                .write_to_file(&path)
+                .expect("cache write should succeed");
+            path
+        })
+        .collect();
+    MappedLibraries { _dir: dir, paths }
+}
+
+impl MappedLibraries {
+    /// Reduce the caches in `order`, given as indices into the mapped groups.
+    pub fn reduce(&self, order: &[usize], options: &Options) -> PathRun {
+        let caches = order
+            .iter()
+            .map(|&i| {
+                LibraryCache::read_from_file(&self.paths[i]).expect("cache read should succeed")
+            })
+            .collect();
+        reduce_caches(caches, options)
     }
 }
 
