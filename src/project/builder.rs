@@ -8,6 +8,7 @@
 //! Construction of immutable project facts and derived mutation data.
 
 use std::mem;
+use std::sync::OnceLock;
 
 use dashmap::DashMap;
 use pyrefly_python::module_name::ModuleName;
@@ -261,11 +262,16 @@ impl ProjectInfo {
                 &re_exports,
             )
         });
+        let mros = class_bases
+            .keys()
+            .map(|class| (*class, OnceLock::new()))
+            .collect();
         Self {
             analysis_map,
             effect_table,
             classes,
             class_bases,
+            mros,
             functions,
             re_exports,
             unseen_re_exports,

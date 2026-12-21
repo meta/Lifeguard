@@ -192,16 +192,17 @@ impl ProjectInfo {
 
     /// The nearest ancestor's definition of `method`, skipping `class`'s own.
     fn resolve_inherited(&self, class: &ModuleName, method: &str) -> Option<ModuleName> {
-        // Classes without bases inherit nothing, and c3_linearize allocates a
-        // memo per call, so skipping them keeps this off the hot path.
-        if !self.class_bases.contains_key(class) {
-            return None;
-        }
-        c3_linearize(&self.class_bases, class)
-            .into_iter()
+        self.mro(class)?
+            .iter()
             .skip(1)
             .map(|base| base.append_str(method))
             .find(|candidate| self.contains_callable(candidate))
+    }
+
+    /// `class`'s C3 MRO, starting with `class`, or `None` for a class without bases.
+    fn mro(&self, class: &ModuleName) -> Option<&[ModuleName]> {
+        let mro = self.mros.get(class)?;
+        Some(mro.get_or_init(|| c3_linearize(&self.class_bases, class).into()))
     }
 
     /// The definition an implicit dispatch above `name`'s class runs: `name` is
@@ -217,12 +218,10 @@ impl ProjectInfo {
     /// The metaclass a `class` statement calls: the first `metaclass=` declared
     /// along its MRO, which starts with the class itself.
     fn creation_metaclass(&self, class: &ModuleName) -> Option<ModuleName> {
-        // skip linearizing a class without bases, as `resolve_inherited` does
-        if !self.class_bases.contains_key(class) {
+        let Some(mro) = self.mro(class) else {
             return self.classes.lookup(class)?.metaclass;
-        }
-        c3_linearize(&self.class_bases, class)
-            .iter()
+        };
+        mro.iter()
             .find_map(|cls| self.classes.lookup(cls)?.metaclass)
     }
 

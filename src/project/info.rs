@@ -7,6 +7,8 @@
 
 //! Immutable project facts and enclosing-module name lookup.
 
+use std::sync::OnceLock;
+
 use pyrefly_python::module_name::ModuleName;
 
 use crate::class::ClassTable;
@@ -39,6 +41,8 @@ pub(super) struct ProjectInfo {
     pub(super) effect_table: EffectTable,
     pub(super) classes: ClassTable,
     pub(super) class_bases: AHashMap<ModuleName, Vec<ModuleName>>,
+    // Each `class_bases` key's MRO, linearized on its first lookup.
+    pub(super) mros: AHashMap<ModuleName, OnceLock<Box<[ModuleName]>>>,
     // Mappings of functions to the containing module
     pub(super) functions: AHashMap<ModuleName, ModuleName>,
     // Re-exported name -> the function or class it resolves to, or the name itself
