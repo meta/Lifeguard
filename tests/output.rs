@@ -99,12 +99,13 @@ mod tests {
     }
 
     #[test]
-    fn test_expected_output_format() {
+    fn test_sorted_output_format() {
         let mut lifeguard_output = LifeGuardOutput::new(true);
 
-        let mut unsafe_set = SmallSet::new();
-        unsafe_set.insert(ModuleName::from_str("buoy"));
-        unsafe_set.insert(ModuleName::from_str("swim.safe"));
+        let unsafe_set = SmallSet::from_iter([
+            ModuleName::from_str("swim.safe"),
+            ModuleName::from_str("buoy"),
+        ]);
 
         lifeguard_output
             .lazy_eligible
@@ -120,10 +121,26 @@ mod tests {
             .insert(ModuleName::from_str("stat"), SmallSet::new());
         lifeguard_output
             .load_imports_eagerly
+            .insert(ModuleName::from_str("sys"));
+        lifeguard_output
+            .load_imports_eagerly
             .insert(ModuleName::from_str("os"));
+        lifeguard_output.lazy_ineligible.extend([
+            ModuleName::from_str("z_unsafe"),
+            ModuleName::from_str("a_unsafe"),
+        ]);
+
+        let json = serde_json::to_string(&lifeguard_output).unwrap();
+        // `serde_json::Value` equality cannot detect a change in object key order.
+        assert!(
+            json.contains(
+                r#""LAZY_ELIGIBLE":{"_stat.*":[],"os":["buoy","swim.safe"],"stat":[],"sys":[]}"#
+            ),
+            "expected sorted LAZY_ELIGIBLE keys and guards in {json}"
+        );
         let expected_output = serde_json::json!({
-            "LOAD_IMPORTS_EAGERLY": ["os"],
-            "LAZY_INELIGIBLE": [],
+            "LOAD_IMPORTS_EAGERLY": ["os", "sys"],
+            "LAZY_INELIGIBLE": ["a_unsafe", "z_unsafe"],
             "LAZY_ELIGIBLE": {
                 "os": ["buoy", "swim.safe"],
                 "sys": [],
@@ -131,7 +148,7 @@ mod tests {
                 "stat": []
             }
         });
-        let actual_output = serde_json::to_value(&lifeguard_output).unwrap();
+        let actual_output: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(actual_output, expected_output);
     }
 
