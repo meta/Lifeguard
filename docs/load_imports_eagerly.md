@@ -9,7 +9,7 @@ The LOAD_IMPORTS_EAGERLY set is distinct from the LAZY_ELIGIBLE dict:
 A module is added to the LOAD_IMPORTS_EAGERLY set when any of cases 1-5 or 7 is detected anywhere in the module, regardless of scope or reachability from top-level code, or when its stub matches case 6.
 
 ### 1. Custom Finalizers
-**Trigger**: A class defines a `__del__` method.
+**Trigger**: A class defines a `__del__` method, assigns one in its body (`__del__ = close`, annotated or destructured too), or has one installed afterwards on a class defined in the module (`A.__del__ = f` or `setattr(A, "__del__", f)`).
 
 **Why this may be unsafe**: Custom finalizers (`__del__`) have unpredictable execution timing. If a lazily-imported module defines a class with `__del__`, the finalizer may run at an unexpected point during interpreter shutdown or garbage collection, potentially accessing modules that haven't been loaded. In order to ensure that imports are accessible at finalization, we eagerly load imports in modules defining `__del__`.
 

@@ -227,7 +227,7 @@ Non-obvious calls the analyzer makes deliberately:
 2. **`load_imports_eagerly`** (set): modules where ALL imports load eagerly, disabling
    lazy behaviour entirely. Only the seven `ErrorKind::requires_eager_loading_imports`
    cases, where the module's own imports must already have run: `CustomFinalizer`
-   (custom `__del__`, unpredictable timing), `ExecCall` (negates static analysis),
+   (custom `__del__`, defined or installed on a class, unpredictable timing), `ExecCall` (negates static analysis),
    `SysModulesAccess` (depends on other imports already being in `sys.modules`),
    `SubclassesAccess` (a class only joins `__subclasses__()` once its module has run),
    `BuiltinsImportOverride` (the replacement re-enters itself), `NamesOnlyInStub` (the

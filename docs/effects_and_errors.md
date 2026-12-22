@@ -108,7 +108,7 @@ pub struct SafetyError {
 | `UnknownMethodCall` | Unresolved method call |
 | `UnknownObject` | Unresolved object access |
 | `UnhandledException` | Unhandled `raise` at module level |
-| `CustomFinalizer` | Class with `__del__` |
+| `CustomFinalizer` | Class with `__del__`, defined, assigned in the body, or installed on it later |
 | `ExecCall` | `exec()` call |
 | `SysModulesAccess` | `sys.modules` access |
 | `SubclassesAccess` | `__subclasses__()` call |
