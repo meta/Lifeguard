@@ -41,6 +41,23 @@ mod tests {
     }
 
     #[test]
+    fn a_conflicting_metaclass_constructor_counts_in_every_cache_order() {
+        let loud = "from reg import registry\nclass Loud(type):\n    def __init__(cls, *args):\n        registry.append(cls)\nclass Base(metaclass=Loud):\n    def __init__(self):\n        pass\n";
+        let quiet = "class Quiet(type):\n    def __init__(cls, *args):\n        pass\nclass Base(metaclass=Quiet):\n    def __init__(self):\n        pass\n";
+        let run = assert_every_order_agrees(&[
+            vec![("reg", "registry = []\n")],
+            vec![("pkg", loud)],
+            vec![("pkg", quiet)],
+            vec![("pkg", loud)],
+            vec![("app", "from pkg import Base\nBase()\n")],
+        ]);
+        assert!(
+            !is_lazy_eligible(&run, "app"),
+            "either `pkg` may be the one loaded, so `Base()` may run the registering metaclass"
+        );
+    }
+
+    #[test]
     fn a_registering_base_counts_in_every_cache_order_whatever_the_base_names() {
         for (quiet, loud) in [("Quiet", "Loud"), ("Calm", "Loud")] {
             let bases = format!(

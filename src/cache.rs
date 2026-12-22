@@ -53,6 +53,7 @@ pub use crate::cache::artifact::CachedReturnType;
 pub use crate::cache::artifact::CachedSafety;
 pub use crate::cache::artifact::ConstructorCallees;
 pub use crate::cache::artifact::LibraryCache;
+pub(crate) use crate::cache::artifact::MergedConstructorCallees;
 pub(crate) use crate::cache::artifact::constructor_mask_bits;
 pub use crate::cache::artifact::own_constructor_bit;
 pub use crate::cache::main_guard::MainGuardFacts;

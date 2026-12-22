@@ -23,7 +23,7 @@ use dashmap::DashMap;
 use pyrefly_python::module_name::ModuleName;
 
 use crate::cache::CONSTRUCTOR_METHODS;
-use crate::cache::ConstructorCallees;
+use crate::cache::MergedConstructorCallees;
 use crate::errors::ErrorKind;
 use crate::errors::SafetyError;
 use crate::hasher::AHashMap;
@@ -160,7 +160,7 @@ pub(crate) struct SafetyResolver<'a> {
     inherited: Option<&'a InheritedVerdictMap<'a>>,
     /// Map-phase-resolved constructor callees, keyed by class FQN. When present
     /// for a class, these replace re-deriving its constructor method set.
-    constructor_callees: Option<&'a AHashMap<ModuleName, ConstructorCallees>>,
+    constructor_callees: Option<&'a AHashMap<ModuleName, MergedConstructorCallees>>,
     /// Re-export alias -> what it imports, so a decorator named through an alias
     /// is checked where its nested functions are defined.
     reexport_targets: Option<&'a ReExportTargets<'a>>,
@@ -216,7 +216,7 @@ impl<'a> SafetyResolver<'a> {
     /// Attach the map phase's resolved constructor callees.
     pub(crate) fn with_constructor_callees(
         mut self,
-        constructor_callees: &'a AHashMap<ModuleName, ConstructorCallees>,
+        constructor_callees: &'a AHashMap<ModuleName, MergedConstructorCallees>,
     ) -> Self {
         self.constructor_callees = Some(constructor_callees);
         self
@@ -678,7 +678,7 @@ mod tests {
         let class = ModuleName::from_str("app.Sub");
         let by_module = AHashMap::default();
         let modules = AHashSet::from_iter([app]);
-        let callees = AHashMap::from_iter([(class, ConstructorCallees::default())]);
+        let callees = AHashMap::from_iter([(class, MergedConstructorCallees::default())]);
         let resolver = SafetyResolver::new(&modules, &by_module).with_constructor_callees(&callees);
 
         assert_eq!(
@@ -1009,14 +1009,13 @@ mod tests {
             )]),
             ..ClassHierarchy::default()
         };
-        let callees = AHashMap::from_iter([(
-            class,
-            ConstructorCallees {
-                metaclass: None,
-                mask: crate::cache::own_constructor_bit("__init__"),
-                extra: vec![],
-            },
-        )]);
+        let mut recorded = MergedConstructorCallees::default();
+        recorded.add(crate::cache::ConstructorCallees {
+            metaclass: None,
+            mask: crate::cache::own_constructor_bit("__init__"),
+            extra: vec![],
+        });
+        let callees = AHashMap::from_iter([(class, recorded)]);
         let inherited = InheritedVerdictMap::new(&hierarchy, &modules, &by_module);
         let resolver = SafetyResolver::new(&modules, &by_module)
             .with_inherited(&inherited)

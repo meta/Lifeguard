@@ -23,6 +23,7 @@ use rayon::prelude::*;
 use ruff_text_size::TextRange;
 use tracing::debug;
 
+use crate::cache::MergedConstructorCallees;
 use crate::cache::artifact::CONSTRUCTOR_METHODS;
 #[cfg(test)]
 use crate::cache::artifact::CachedExports;
@@ -32,7 +33,6 @@ use crate::cache::artifact::CachedModuleSafety;
 use crate::cache::artifact::CachedReExport;
 use crate::cache::artifact::CachedReturnType;
 use crate::cache::artifact::CachedSafety;
-use crate::cache::artifact::ConstructorCallees;
 use crate::cache::artifact::LibraryCache;
 use crate::cache::main_guard::drop_main_guarded;
 use crate::cache::merge::ClassBases;
@@ -93,7 +93,7 @@ pub struct ReduceWorkspace {
 pub struct MergedClassFacts {
     pub(super) class_bases: ClassBases,
     pub(super) class_metaclasses: AHashMap<ModuleName, Vec<ModuleName>>,
-    pub(super) constructor_callees: AHashMap<ModuleName, ConstructorCallees>,
+    pub(super) constructor_callees: AHashMap<ModuleName, MergedConstructorCallees>,
     pub(super) partial: PartialDefinitions,
 }
 
@@ -310,7 +310,7 @@ struct ResolutionContext<'a> {
     func_safety_by_module: &'a AHashMap<ModuleName, AHashMap<String, FunctionSafetyInfo>>,
     hierarchy: &'a ClassHierarchy,
     inherited: &'a InheritedVerdictMap<'a>,
-    constructor_callees: &'a AHashMap<ModuleName, ConstructorCallees>,
+    constructor_callees: &'a AHashMap<ModuleName, MergedConstructorCallees>,
     reexport_targets: &'a ReExportTargets<'a>,
     graph_only_stubs: &'a AHashSet<ModuleName>,
 }

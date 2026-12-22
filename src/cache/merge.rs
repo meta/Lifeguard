@@ -24,6 +24,7 @@ use crate::cache::CachedReExport;
 use crate::cache::CachedSafety;
 use crate::cache::ConstructorCallees;
 use crate::cache::LibraryCache;
+use crate::cache::MergedConstructorCallees;
 use crate::cache::reduce::MergedClassFacts;
 use crate::errors::SafetyError;
 use crate::hasher::AHashMap;
@@ -577,24 +578,12 @@ pub(super) fn fold_metaclasses(
 /// Fold one library's constructor-callee records into a lookup map, unioning any
 /// class recorded by more than one library.
 pub(super) fn fold_constructor_callees(
-    merged: &mut AHashMap<ModuleName, ConstructorCallees>,
+    merged: &mut AHashMap<ModuleName, MergedConstructorCallees>,
     entries: Vec<(ModuleName, ConstructorCallees)>,
 ) {
     for (class_fqn, recorded) in entries {
-        match merged.entry(class_fqn) {
-            Entry::Occupied(mut slot) => {
-                let combined = std::mem::take(slot.get_mut()).merged_with(recorded);
-                if combined.is_empty() {
-                    slot.remove();
-                } else {
-                    slot.insert(combined);
-                }
-            }
-            Entry::Vacant(slot) => {
-                if !recorded.is_empty() {
-                    slot.insert(recorded);
-                }
-            }
+        if !recorded.is_empty() {
+            merged.entry(class_fqn).or_default().add(recorded);
         }
     }
 }

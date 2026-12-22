@@ -115,8 +115,7 @@ pub(crate) const CONSTRUCTOR_METHODS: [&str; 3] = ["__new__", "__init__", "__pos
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ConstructorCallees {
     /// The metaclass the `CONSTRUCTOR_METHODS` bits are relative to. `None` when
-    /// no metaclass bit is set, so that two libraries disagreeing about a class's
-    /// metaclass cannot be merged into a callee set neither of them recorded.
+    /// no metaclass bit is set.
     pub metaclass: Option<ModuleName>,
     /// Bit `i` for `CONSTRUCTOR_METHODS[i]` on `metaclass`, then bit
     /// `CONSTRUCTOR_METHODS.len() + i` for `CONSTRUCTOR_METHODS[i]` on the class.
@@ -128,38 +127,48 @@ pub struct ConstructorCallees {
 }
 
 impl ConstructorCallees {
+    const METACLASS_BITS: u8 = (1 << CONSTRUCTOR_METHODS.len()) - 1;
     /// Bits covering the class's own methods, which need no metaclass.
-    const OWN_BITS: u8 =
-        ((1 << CONSTRUCTOR_METHODS.len()) - 1) << (CONSTRUCTOR_METHODS.len() as u8);
+    const OWN_BITS: u8 = Self::METACLASS_BITS << CONSTRUCTOR_METHODS.len();
 
     /// A record naming no callee at all, which reduce must not read as "nothing
-    /// runs" — it means the map phase resolved nothing, so the call cannot clear.
+    /// runs" -- it means the map phase resolved nothing, so the call cannot clear.
     pub(crate) fn is_empty(&self) -> bool {
         self.mask == 0 && self.extra.is_empty()
     }
+}
 
-    /// Union two libraries' records for the same class. Conflicting metaclasses
-    /// drop to the own-class bits.
-    pub(super) fn merged_with(self, other: Self) -> Self {
-        let metaclass = match (self.metaclass, other.metaclass) {
-            (Some(a), Some(b)) if a != b => None,
-            (a, b) => a.or(b),
-        };
-        let mut mask = self.mask | other.mask;
-        if metaclass.is_none() {
-            mask &= Self::OWN_BITS;
-        }
-        let mut extra = self.extra;
-        for callee in other.extra {
-            if !extra.contains(&callee) {
-                extra.push(callee);
+/// Every library's `ConstructorCallees` for one class. Libraries can disagree
+/// about the metaclass, so its bits are kept per metaclass.
+#[derive(Debug, Default)]
+pub(crate) struct MergedConstructorCallees {
+    metaclasses: Vec<(ModuleName, u8)>,
+    own: u8,
+    pub(crate) extra: Vec<ModuleName>,
+}
+
+impl MergedConstructorCallees {
+    pub(crate) fn add(&mut self, recorded: ConstructorCallees) {
+        self.own |= recorded.mask & ConstructorCallees::OWN_BITS;
+        let metaclass_bits = recorded.mask & ConstructorCallees::METACLASS_BITS;
+        if let Some(metaclass) = recorded.metaclass
+            && metaclass_bits != 0
+        {
+            match self.metaclasses.iter_mut().find(|(m, _)| *m == metaclass) {
+                Some((_, bits)) => *bits |= metaclass_bits,
+                None => self.metaclasses.push((metaclass, metaclass_bits)),
             }
         }
-        Self {
-            metaclass,
-            mask,
-            extra,
+        for callee in recorded.extra {
+            if !self.extra.contains(&callee) {
+                self.extra.push(callee);
+            }
         }
+    }
+
+    /// See `ConstructorCallees::is_empty`.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.metaclasses.is_empty() && self.own == 0 && self.extra.is_empty()
     }
 
     /// Each recorded callee as the FQN that owns it paired with the method name,
@@ -168,26 +177,22 @@ impl ConstructorCallees {
         &self,
         class_fqn: ModuleName,
     ) -> impl Iterator<Item = (ModuleName, &'static str)> {
-        let metaclass_callees = self.metaclass.into_iter().flat_map(move |metaclass| {
-            Self::selected(self.mask, 0, &CONSTRUCTOR_METHODS).map(move |m| (metaclass, m))
-        });
+        let metaclass_callees = self
+            .metaclasses
+            .iter()
+            .flat_map(|&(metaclass, bits)| selected(bits, 0).map(move |m| (metaclass, m)));
         let own_callees =
-            Self::selected(self.mask, CONSTRUCTOR_METHODS.len(), &CONSTRUCTOR_METHODS)
-                .map(move |m| (class_fqn, m));
+            selected(self.own, CONSTRUCTOR_METHODS.len()).map(move |m| (class_fqn, m));
         metaclass_callees.chain(own_callees)
     }
+}
 
-    fn selected(
-        mask: u8,
-        base_bit: usize,
-        methods: &'static [&'static str],
-    ) -> impl Iterator<Item = &'static str> {
-        methods
-            .iter()
-            .enumerate()
-            .filter(move |(i, _)| mask & (1 << (base_bit + i)) != 0)
-            .map(|(_, method)| *method)
-    }
+fn selected(mask: u8, base_bit: usize) -> impl Iterator<Item = &'static str> {
+    CONSTRUCTOR_METHODS
+        .iter()
+        .enumerate()
+        .filter(move |(i, _)| mask & (1 << (base_bit + i)) != 0)
+        .map(|(_, method)| *method)
 }
 
 /// The mask bit naming `method` on the class itself.
