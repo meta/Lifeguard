@@ -98,6 +98,58 @@ a = g(1, 2) + g(4, f(4, 5))  # E: imported-function-call  # E: function-call
     }
 
     #[test]
+    fn test_finalizer_installed_on_a_class() {
+        let code = r#"
+def close(self): ...
+
+class A:
+    pass
+
+class B:
+    __del__ = close  # E: custom-finalizer
+
+class C:
+    __del__: object = close  # E: custom-finalizer
+
+class D:
+    __del__, other = close, None  # E: custom-finalizer
+
+class E:
+    __del__: object
+
+A.__del__ = close  # E: custom-finalizer
+
+def install():
+    setattr(A, "__del__", close)  # E: custom-finalizer
+"#;
+        check(code);
+    }
+
+    #[test]
+    fn test_del_attribute_on_an_instance_is_not_a_finalizer() {
+        let code = r#"
+def close(self): ...
+
+class Holder:
+    pass
+
+class A:
+    inst = Holder()
+    items = [Holder()]
+
+def install(obj):
+    a = A()
+    a.__del__ = close
+    obj.__del__ = close
+    A.inst.__del__ = close
+    A.items[0].__del__ = close
+    setattr(A.inst, "__del__", close)
+    del A.__del__
+"#;
+        check(code);
+    }
+
+    #[test]
     fn test_nested_class() {
         let code = r#"
 class A:

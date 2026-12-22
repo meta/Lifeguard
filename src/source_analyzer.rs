@@ -381,6 +381,31 @@ impl<'a> SourceAnalyzer<'a> {
         }
     }
 
+    /// Installing `__del__` on a class defined here gives its instances a finalizer,
+    /// as a `def __del__` in the class body does.
+    fn check_finalizer_store(
+        &self,
+        obj: &Expr,
+        attr: &str,
+        range: TextRange,
+        output: &mut ModuleEffects,
+    ) {
+        // `resolve` names an attribute or item's base, so `A.inst` would resolve to `A`.
+        if attr == "__del__"
+            && matches!(obj, Expr::Name(_))
+            && self
+                .info
+                .resolve(&self.cursor, obj)
+                .is_some_and(|res| self.receiver_is_class(&res))
+        {
+            let name = ModuleName::from_str(attr);
+            self.add_effect(
+                Effect::new(EffectKind::CustomFinalizer, name, range),
+                output,
+            );
+        }
+    }
+
     fn check_getattr(&self, args: &Arguments, output: &mut ModuleEffects) {
         let args = &args.args;
         if args.len() < 2 {
@@ -473,6 +498,9 @@ impl<'a> SourceAnalyzer<'a> {
                 self.add_effect(eff, output);
             }
             Expr::StringLiteral(x) => {
+                if *ctx == ExprContext::Store {
+                    self.check_finalizer_store(obj, x.value.to_str(), x.range, output);
+                }
                 let attr = Identifier::new(x.value.to_str(), x.range);
                 self.check_attr_impl(obj, &attr, ctx, output);
                 // `check_attr_impl` already reports the store for an import binding;
@@ -1827,6 +1855,11 @@ impl<'a> SourceAnalyzer<'a> {
                 return;
             }
         }
+        if let Expr::Attribute(e) = target
+            && e.ctx == ExprContext::Store
+        {
+            self.check_finalizer_store(&e.value, e.attr.as_str(), target.range(), output);
+        }
         let Some(res) = self.info.resolve(&self.cursor, target) else {
             return;
         };
@@ -1896,6 +1929,7 @@ impl<'a> SourceAnalyzer<'a> {
     fn assign(&self, x: &StmtAssign, output: &mut ModuleEffects) {
         self.check_sys_modules_dict(&x.value, output);
         for target in &x.targets {
+            self.check_class_body_finalizer(target, output);
             // if the value is an import_module call don't treat it as a regular assign
             if !self.check_assign_to_import_module(target, &x.value, output) {
                 self.check_assign_target(target, output);
@@ -1913,12 +1947,40 @@ impl<'a> SourceAnalyzer<'a> {
         self.expr(&x.value, output);
     }
 
+    /// `__del__ = close` in a class body defines the finalizer as `def __del__` would.
+    fn check_class_body_finalizer(&self, target: &Expr, output: &mut ModuleEffects) {
+        match target {
+            Expr::Tuple(e) => e
+                .elts
+                .iter()
+                .for_each(|t| self.check_class_body_finalizer(t, output)),
+            Expr::List(e) => e
+                .elts
+                .iter()
+                .for_each(|t| self.check_class_body_finalizer(t, output)),
+            Expr::Starred(e) => self.check_class_body_finalizer(&e.value, output),
+            _ => {}
+        }
+        if let Expr::Name(name) = target
+            && name.id.as_str() == "__del__"
+            && self.cursor.enclosing_class_scope() == Some(self.cursor.scope())
+        {
+            let eff = Effect::new(
+                EffectKind::CustomFinalizer,
+                ModuleName::from_name(&name.id),
+                name.range,
+            );
+            self.add_effect(eff, output);
+        }
+    }
+
     fn ann_assign(&self, x: &StmtAnnAssign, output: &mut ModuleEffects) {
         // We don't check the annotation since it is unlikely it can cause unsafe behaviour, and
         // checking for corner cases like `x: T[S]` triggering a custom `__getitem__` runs a higher
         // risk of false positives with low chance of actual benefits.
         // Without a value, only the target's operands are evaluated; nothing is stored.
         if let Some(value) = &x.value {
+            self.check_class_body_finalizer(&x.target, output);
             self.check_assign_target(&x.target, output);
             self.check_sys_modules_dict(value, output);
         }
