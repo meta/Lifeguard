@@ -17,6 +17,7 @@ use std::hash::Hash;
 
 use pyrefly_python::module_name::ModuleName;
 use rayon::prelude::*;
+use tracing::info;
 
 use crate::cache::CachedModule;
 use crate::cache::CachedModuleSafety;
@@ -201,11 +202,13 @@ impl LibraryCache {
         }
 
         let mut write = 0;
+        let mut duplicates = 0;
         for read in 1..modules.len() {
             if modules[write].name == modules[read].name {
                 let name = modules[read].name;
                 let other = std::mem::replace(&mut modules[read], CachedModule::empty(name));
                 modules[write].merge(other);
+                duplicates += 1;
             } else {
                 write += 1;
                 if write != read {
@@ -214,6 +217,7 @@ impl LibraryCache {
             }
         }
         modules.truncate(write + 1);
+        info!("Merged {duplicates} duplicate module records");
     }
 }
 
