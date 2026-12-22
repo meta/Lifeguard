@@ -73,6 +73,10 @@ impl Cursor {
         self.block_stack.names_exception(exc_name)
     }
 
+    pub fn reraises_import_failure(&self) -> bool {
+        self.block_stack.reraises_import_failure()
+    }
+
     /// Iterate over all try handlers from enclosing try blocks (for annotating call effects).
     pub fn try_handlers(&self) -> impl Iterator<Item = &TryHandler> + '_ {
         self.block_stack.try_handlers()

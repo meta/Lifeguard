@@ -283,6 +283,66 @@ except Exception as e:
     }
 
     #[test]
+    fn test_reraise_import_failure_around_imports() {
+        let code = r#"
+try:
+    from optional.heavy import helper
+    HAS_HELPER = True
+except ImportError:
+    raise
+
+try:
+    from optional.light import other
+except ModuleNotFoundError as e:
+    if e.name != "optional.light":
+        raise
+"#;
+        check(code);
+    }
+
+    #[test]
+    fn test_reraise_import_failure_after_call_in_try() {
+        let code = r#"
+try:
+    from optional.heavy import helper
+    helper.setup()  # E: unknown-function-call
+except ImportError:
+    raise  # E: unhandled-exception
+"#;
+        check(code);
+    }
+
+    #[test]
+    fn test_reraise_any_handler_around_imports() {
+        let code = r#"
+try:
+    from optional.heavy import helper
+except (ImportError, ValueError):
+    raise
+
+try:
+    from optional.light import other
+except Exception:
+    raise
+"#;
+        check(code);
+    }
+
+    #[test]
+    fn test_reraise_in_nested_handler_without_import() {
+        let code = r#"
+try:
+    from optional.light import other
+except ImportError:
+    try:
+        pass
+    except ValueError:
+        raise  # E: unhandled-exception
+"#;
+        check(code);
+    }
+
+    #[test]
     fn test_raise_in_else() {
         let code = r#"
 try:

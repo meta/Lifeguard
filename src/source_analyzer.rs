@@ -2189,6 +2189,7 @@ impl<'a> SourceAnalyzer<'a> {
                 Self::exception_name(exc)
                     .unwrap_or_else(|| ModuleName::from_str("<unknown exception>"))
             }
+            None if self.cursor.reraises_import_failure() => return,
             // Bare `raise` (re-raise): we can't determine the type, so treat it as caught if
             // any enclosing try block has a handler; a `finally` alone catches nothing.
             None if self.cursor.try_handlers().next().is_some() => return,
@@ -2218,16 +2219,46 @@ impl<'a> SourceAnalyzer<'a> {
             .collect()
     }
 
+    /// A `try` body that can only fail inside an import: at least one import, and
+    /// otherwise only `pass` or literal assignments to plain names.
+    fn is_import_only_body(body: &[Stmt]) -> bool {
+        body.iter()
+            .any(|stmt| matches!(stmt, Stmt::Import(_) | Stmt::ImportFrom(_)))
+            && body.iter().all(Self::is_import_or_literal_stmt)
+    }
+
+    fn is_import_or_literal_stmt(stmt: &Stmt) -> bool {
+        match stmt {
+            Stmt::Import(_) | Stmt::ImportFrom(_) | Stmt::Pass(_) => true,
+            Stmt::Assign(a) => {
+                a.targets.iter().all(Expr::is_name_expr)
+                    && matches!(
+                        *a.value,
+                        Expr::BooleanLiteral(_)
+                            | Expr::NoneLiteral(_)
+                            | Expr::NumberLiteral(_)
+                            | Expr::StringLiteral(_)
+                    )
+            }
+            _ => false,
+        }
+    }
+
     fn try_(&mut self, x: &StmtTry, output: &mut ModuleEffects) {
         let handlers = Self::extract_try_handlers(&x.handlers);
         self.cursor.enter_block(Block::TryBody(handlers));
         self.stmts_with_called_imports(&x.body, output);
         self.cursor.leave_block();
+        let reraises_import_failure = Self::is_import_only_body(&x.body);
         for ExceptHandler::ExceptHandler(e) in &x.handlers {
             if let Some(typ) = &e.type_ {
                 self.expr(typ, output);
             }
+            self.cursor.enter_block(Block::Handler {
+                reraises_import_failure,
+            });
             self.stmts(&e.body, output);
+            self.cursor.leave_block();
         }
         self.stmts(&x.orelse, output);
         self.stmts(&x.finalbody, output);

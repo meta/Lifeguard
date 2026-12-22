@@ -93,6 +93,11 @@ impl TryHandler {
 #[derive(Debug, Clone)]
 pub enum Block {
     TryBody(Vec<TryHandler>),
+    /// An `except` body. `reraises_import_failure` holds when its bare `raise`
+    /// re-raises the failure of an import-only `try`, which an unguarded import raises anyway.
+    Handler {
+        reraises_import_failure: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +118,7 @@ impl BlockStack {
     pub fn catches_exception(&self, exc_name: &ModuleName) -> bool {
         self.stack.iter().rev().any(|block| match block {
             Block::TryBody(handlers) => handlers.iter().any(|h| h.catches(exc_name)),
+            Block::Handler { .. } => false,
         })
     }
 
@@ -120,6 +126,7 @@ impl BlockStack {
     pub fn names_exception(&self, exc_name: &ModuleName) -> bool {
         self.stack.iter().rev().any(|block| match block {
             Block::TryBody(handlers) => handlers.iter().any(|h| h.names(exc_name)),
+            Block::Handler { .. } => false,
         })
     }
 
@@ -127,7 +134,18 @@ impl BlockStack {
     pub fn try_handlers(&self) -> impl Iterator<Item = &TryHandler> + '_ {
         self.stack.iter().flat_map(|block| match block {
             Block::TryBody(handlers) => handlers.iter(),
+            Block::Handler { .. } => [].iter(),
         })
+    }
+
+    /// Whether a bare `raise` here re-raises an import failure (innermost handler wins).
+    pub fn reraises_import_failure(&self) -> bool {
+        self.stack.iter().rev().find_map(|block| match block {
+            Block::Handler {
+                reraises_import_failure,
+            } => Some(*reraises_import_failure),
+            Block::TryBody(_) => None,
+        }) == Some(true)
     }
 
     pub fn push(&mut self, block: Block) {
