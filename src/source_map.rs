@@ -108,6 +108,18 @@ pub struct SourceMap {
     pub thrift_stubs: HashMap<ModuleName, PathBuf, ahash::RandomState>,
 }
 
+impl SourceMap {
+    /// Every module this map provides once loaded: its `.py` modules and the thrift stubs
+    /// whose codegen header admits them.
+    pub(crate) fn into_provided_modules(self, root_dir: &Path) -> Vec<ModuleName> {
+        let mut names: Vec<ModuleName> = admit_thrift_stubs(self.thrift_stubs, root_dir)
+            .map(|(name, _)| name)
+            .collect();
+        names.extend(self.modules.into_keys());
+        names
+    }
+}
+
 // Raw deserialized source DB (string paths) before module name resolution.
 pub(crate) type RawSourceMap = HashMap<String, PathBuf, ahash::RandomState>;
 
@@ -278,6 +290,15 @@ pub(crate) fn resolve_source_map(raw: RawSourceMap) -> SourceMap {
     result
 }
 
+fn admit_thrift_stubs(
+    thrift_stubs: HashMap<ModuleName, PathBuf, ahash::RandomState>,
+    root_dir: &Path,
+) -> impl ParallelIterator<Item = (ModuleName, PathBuf)> + '_ {
+    thrift_stubs
+        .into_par_iter()
+        .filter(move |(_, path)| has_thrift_header(&root_dir.join(path)))
+}
+
 /// Whether the file starts with thrift's codegen header; unreadable counts as no
 fn has_thrift_header(path: &Path) -> bool {
     let mut head = [0u8; 256];
@@ -330,12 +351,7 @@ fn make_source_info_map(
         mut companion_stubs,
         thrift_stubs,
     } = source_map;
-    modules.extend(
-        thrift_stubs
-            .into_par_iter()
-            .filter(|(_, path)| has_thrift_header(&root_dir.join(path)))
-            .collect::<Vec<_>>(),
-    );
+    modules.extend(admit_thrift_stubs(thrift_stubs, root_dir).collect::<Vec<_>>());
     let mut info_map =
         SourceInfoMap::with_capacity_and_hasher(modules.len(), ahash::RandomState::default());
     let mut overridden = AHashSet::new();
