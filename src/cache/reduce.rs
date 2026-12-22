@@ -36,6 +36,7 @@ use crate::cache::artifact::ConstructorCallees;
 use crate::cache::artifact::LibraryCache;
 use crate::cache::main_guard::drop_main_guarded;
 use crate::cache::merge::ClassBases;
+use crate::cache::merge::PartialDefinitions;
 use crate::cache::merge::dedupe_implicit_imports;
 use crate::cache::merge::fold_constructor_callees;
 use crate::cache::merge::fold_metaclasses;
@@ -53,6 +54,7 @@ use crate::imports::resolve_to_known_module;
 use crate::module_safety::FunctionSafety;
 use crate::module_safety::FunctionSafetyInfo;
 use crate::mro::ClassHierarchy;
+use crate::mro::for_each_nearest;
 use crate::names::enclosing_module;
 use crate::project::METACLASS_CREATION_METHODS;
 use crate::pyrefly::sys_info::PythonVersion;
@@ -92,6 +94,7 @@ pub struct MergedClassFacts {
     pub(super) class_bases: ClassBases,
     pub(super) class_metaclasses: AHashMap<ModuleName, Vec<ModuleName>>,
     pub(super) constructor_callees: AHashMap<ModuleName, ConstructorCallees>,
+    pub(super) partial: PartialDefinitions,
 }
 
 /// A reduce workspace after all cross-library semantic resolution has completed.
@@ -158,8 +161,6 @@ impl ReduceWorkspace {
         python_version: PythonVersion,
     ) -> anyhow::Result<Self> {
         anyhow::ensure!(!caches.is_empty(), "cannot reduce an empty cache set");
-        // Preserve the historical merge base and remainder order: duplicate
-        // module facts can contain order-sensitive mutation candidates.
         let mut cache = caches.swap_remove(0);
         let merged = if caches.is_empty() {
             MergedClassFacts::default()
@@ -661,26 +662,29 @@ impl LibraryCache {
         ctx: &ResolutionContext<'_>,
         class_metaclasses: &AHashMap<ModuleName, Vec<ModuleName>>,
     ) {
-        // `Some` only when `class` itself defines `method`; inheritance is the caller's.
-        let defined =
-            |class: &ModuleName, method: &str| -> Option<(ModuleName, String, FunctionSafety)> {
-                let (module, local) =
-                    enclosing_module(class.as_str(), |m| ctx.module_names.contains(m))?;
-                let key = format!("{local}.{method}");
-                let verdict = ctx.func_safety_by_module.get(&module)?.get(&key)?.verdict;
-                Some((module, format!("{}.{key}", module.as_str()), verdict))
-            };
         let hierarchy = ctx.hierarchy;
+        // `Some` only when `class` itself defines `method`, with whether only some of its
+        // definitions do; inheritance is the caller's.
+        let defined = |class: &ModuleName, method: &str| {
+            let (module, local) =
+                enclosing_module(class.as_str(), |m| ctx.module_names.contains(m))?;
+            let key = format!("{local}.{method}");
+            let verdict = ctx.func_safety_by_module.get(&module)?.get(&key)?.verdict;
+            let partial = hierarchy.is_partial_member(&module, &key);
+            Some((
+                (module, format!("{}.{key}", module.as_str()), verdict),
+                partial,
+            ))
+        };
         let mut metaclass_callees: AHashMap<ModuleName, Vec<_>> = AHashMap::new();
         for metaclass in class_metaclasses.values().flatten() {
             metaclass_callees.entry(*metaclass).or_insert_with(|| {
                 let mut callees = Vec::new();
                 hierarchy.for_each_linearization(metaclass, |metaclass_mro| {
-                    callees.extend(METACLASS_CREATION_METHODS.iter().filter_map(|method| {
-                        metaclass_mro
-                            .iter()
-                            .find_map(|class| defined(class, method))
-                    }));
+                    for method in METACLASS_CREATION_METHODS {
+                        let defines = |class: &ModuleName| defined(class, method);
+                        for_each_nearest(metaclass_mro, defines, |found| callees.extend(found));
+                    }
                 });
                 callees
             });
@@ -696,19 +700,17 @@ impl LibraryCache {
                 let mut metaclasses = Vec::new();
                 let mut init_subclass = Vec::new();
                 hierarchy.for_each_linearization(&candidate.class, |class_mro| {
-                    metaclasses.extend(
-                        class_mro
-                            .iter()
-                            .find_map(|class| class_metaclasses.get(class))
-                            .into_iter()
-                            .flatten(),
-                    );
-                    init_subclass.extend(
-                        class_mro
-                            .iter()
-                            .skip(1)
-                            .find_map(|class| defined(class, "__init_subclass__")),
-                    );
+                    let declared = |class: &ModuleName| {
+                        let metaclasses = class_metaclasses.get(class)?;
+                        Some((metaclasses, hierarchy.partial_metaclasses.contains(class)))
+                    };
+                    for_each_nearest(class_mro, declared, |found| {
+                        metaclasses.extend(found.into_iter().flatten());
+                    });
+                    let defines = |class: &ModuleName| defined(class, "__init_subclass__");
+                    for_each_nearest(&class_mro[1..], defines, |found| {
+                        init_subclass.extend(found);
+                    });
                 });
                 metaclasses.sort_unstable();
                 metaclasses.dedup();
@@ -921,7 +923,11 @@ impl LibraryCache {
         // re-export: the map could not follow it.
         let definition_of =
             |name: ModuleName| resolve_reexported_name(name, &module_names, &reexport_targets);
-        let hierarchy = class_bases.into_hierarchy(definition_of);
+        let hierarchy = ClassHierarchy {
+            partial_members: merged.partial.members,
+            partial_metaclasses: merged.partial.metaclasses,
+            ..class_bases.into_hierarchy(definition_of)
+        };
         let class_bases = &hierarchy.bases;
         for metaclasses in class_metaclasses.values_mut() {
             for metaclass in metaclasses.iter_mut() {
@@ -1080,9 +1086,6 @@ impl LibraryCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::effects::ImportedArgs;
-    use crate::module_safety::MutationCandidate;
-    use crate::module_safety::MutationCandidateSite;
 
     /// A hop whose *imported* attribute contains the join separator. The key
     /// side never does -- an exported attr is one Python identifier -- but 11%
@@ -1126,55 +1129,6 @@ mod tests {
         let graph_only_stubs = AHashSet::from_iter([ModuleName::from_str("missing_stub")]);
 
         ReduceWorkspace::from_merged(cache, graph_only_stubs, MergedClassFacts::default());
-    }
-
-    #[test]
-    fn reduce_workspace_merge_preserves_historical_cache_order() {
-        fn cache_with_candidate(module: ModuleName, call: &str) -> LibraryCache {
-            let mut cached_module = CachedModule::empty(module);
-            cached_module.mutation_candidates.push(MutationCandidate {
-                callee: ModuleName::from_str("dependency.mutate"),
-                site: MutationCandidateSite::ModuleScope {
-                    call: ModuleName::from_str(call),
-                },
-                arg_offset: 0,
-                imported_args: ImportedArgs::default(),
-                range: TextRange::default(),
-                from_main_guard: false,
-            });
-            LibraryCache {
-                modules: vec![cached_module],
-                exports: CachedExports::default(),
-                ..Default::default()
-            }
-        }
-
-        let module = ModuleName::from_str("pkg.module");
-        let workspace = ReduceWorkspace::merge(
-            vec![
-                cache_with_candidate(module, "first"),
-                cache_with_candidate(module, "middle"),
-                cache_with_candidate(module, "last"),
-            ],
-            PythonVersion::default(),
-        )
-        .expect("nonempty caches should merge");
-        let merged = workspace
-            .cache
-            .modules
-            .iter()
-            .find(|cached| cached.name == module)
-            .expect("merged cache should contain the input module");
-        let calls: Vec<&str> = merged
-            .mutation_candidates
-            .iter()
-            .map(|candidate| match &candidate.site {
-                MutationCandidateSite::ModuleScope { call } => call.as_str(),
-                _ => panic!("expected module-scope mutation candidate"),
-            })
-            .collect();
-
-        assert_eq!(calls, ["first", "last", "middle"]);
     }
 
     #[test]

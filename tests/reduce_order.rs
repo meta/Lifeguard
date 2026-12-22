@@ -91,6 +91,191 @@ mod tests {
     }
 
     #[test]
+    fn a_metaclass_one_definition_declares_does_not_hide_an_inherited_one() {
+        let meta = "registry = []\nclass Registering(type):\n    def __init__(cls, name, bases, ns):\n        registry.append(cls)\nclass Quiet(type):\n    pass\nclass Parent(metaclass=Registering):\n    pass\n";
+        let run = assert_every_order_agrees(&[
+            vec![("meta", meta)],
+            vec![(
+                "pkg",
+                "from meta import Quiet\nclass Base(metaclass=Quiet):\n    pass\n",
+            )],
+            vec![(
+                "pkg",
+                "from meta import Parent\nclass Base(Parent):\n    pass\n",
+            )],
+            vec![("app", "from pkg import Base\nclass Sub(Base):\n    pass\n")],
+        ]);
+        assert!(
+            !is_lazy_eligible(&run, "app"),
+            "the `pkg` without a metaclass inherits the registering one, which `Sub` runs"
+        );
+    }
+
+    #[test]
+    fn a_method_one_definition_declares_does_not_hide_an_inherited_one() {
+        let bases = "registry = []\nclass Parent:\n    @classmethod\n    def setup(cls):\n        registry.append(cls)\n";
+        let run = assert_every_order_agrees(&[
+            vec![("bases", bases)],
+            vec![(
+                "pkg",
+                "from bases import Parent\nclass Base(Parent):\n    @classmethod\n    def setup(cls):\n        pass\n",
+            )],
+            vec![(
+                "pkg",
+                "from bases import Parent\nclass Base(Parent):\n    pass\n",
+            )],
+            vec![
+                ("app", "from pkg import Base\nBase.setup()\n"),
+                (
+                    "sub_app",
+                    "from pkg import Base\nclass Sub(Base):\n    pass\nSub.setup()\n",
+                ),
+            ],
+        ]);
+        for module in ["app", "sub_app"] {
+            assert!(
+                !is_lazy_eligible(&run, module),
+                "{module}: the `pkg` without `setup` inherits the registering one"
+            );
+        }
+    }
+
+    #[test]
+    fn a_decorator_one_definition_declares_does_not_hide_an_inherited_one() {
+        let bases = "registry = []\nclass Parent:\n    @classmethod\n    def register(cls, name):\n        def wrap(f):\n            registry.append(f)\n            return f\n        return wrap\n";
+        let quiet = "from bases import Parent\nclass Base(Parent):\n    @classmethod\n    def register(cls, name):\n        def wrap(f):\n            return f\n        return wrap\n";
+        let run = assert_every_order_agrees(&[
+            vec![("bases", bases)],
+            vec![("pkg", quiet)],
+            vec![(
+                "pkg",
+                "from bases import Parent\nclass Base(Parent):\n    pass\n",
+            )],
+            vec![(
+                "app",
+                "from pkg import Base\n@Base.register(\"x\")\ndef handler():\n    pass\n",
+            )],
+        ]);
+        assert!(
+            !is_lazy_eligible(&run, "app"),
+            "the `pkg` without `register` inherits the registering one"
+        );
+    }
+
+    #[test]
+    fn a_metaclass_creation_method_one_definition_declares_does_not_hide_an_inherited_one() {
+        let registering = "registry = []\nclass Registering(type):\n    def __init__(cls, name, bases, ns):\n        registry.append(cls)\n";
+        let quiet = "from registering import Registering\nclass Meta(Registering):\n    def __init__(cls, name, bases, ns):\n        pass\n";
+        let run = assert_every_order_agrees(&[
+            vec![("registering", registering)],
+            vec![("meta", quiet)],
+            vec![(
+                "meta",
+                "from registering import Registering\nclass Meta(Registering):\n    pass\n",
+            )],
+            vec![(
+                "app",
+                "from meta import Meta\nclass Sub(metaclass=Meta):\n    pass\n",
+            )],
+        ]);
+        assert!(
+            !is_lazy_eligible(&run, "app"),
+            "the `meta` without `__init__` inherits the registering one, which creating `Sub` runs"
+        );
+    }
+
+    #[test]
+    fn an_init_subclass_one_definition_declares_does_not_hide_an_inherited_one() {
+        let bases = "registry = []\nclass Parent:\n    def __init_subclass__(cls):\n        registry.append(cls)\n";
+        let quiet = "from bases import Parent\nclass Base(Parent):\n    def __init_subclass__(cls):\n        pass\n";
+        let run = assert_every_order_agrees(&[
+            vec![("bases", bases)],
+            vec![("pkg", quiet)],
+            vec![(
+                "pkg",
+                "from bases import Parent\nclass Base(Parent):\n    pass\n",
+            )],
+            vec![("app", "from pkg import Base\nclass Sub(Base):\n    pass\n")],
+        ]);
+        assert!(
+            !is_lazy_eligible(&run, "app"),
+            "the `pkg` without `__init_subclass__` inherits the registering one, which `Sub` runs"
+        );
+    }
+
+    #[test]
+    fn a_constructor_one_definition_declares_does_not_hide_an_inherited_one() {
+        let bases = "registry = []\nclass Parent:\n    def __init__(self):\n        registry.append(self)\n";
+        let quiet = "from bases import Parent\nclass Base(Parent):\n    def __init__(self):\n        pass\n";
+        let run = assert_every_order_agrees(&[
+            vec![("bases", bases)],
+            vec![("pkg", quiet)],
+            vec![(
+                "pkg",
+                "from bases import Parent\nclass Base(Parent):\n    pass\n",
+            )],
+            vec![("app", "from pkg import Base\nBase()\n")],
+        ]);
+        assert!(
+            !is_lazy_eligible(&run, "app"),
+            "the `pkg` without `__init__` inherits the registering one, which `Base()` runs"
+        );
+    }
+
+    #[test]
+    fn a_constructor_one_definition_declares_over_the_builtin_one_clears() {
+        let run = assert_every_order_agrees(&[
+            vec![(
+                "pkg",
+                "class Base:\n    def __init__(self):\n        pass\n",
+            )],
+            vec![("pkg", "class Base:\n    pass\n")],
+            vec![("app", "from pkg import Base\nBase()\n")],
+        ]);
+        assert!(
+            is_lazy_eligible(&run, "app"),
+            "the `pkg` without `__init__` runs `object.__init__`"
+        );
+    }
+
+    #[test]
+    fn an_inherited_constructor_one_definition_declares_does_not_hide_its_base() {
+        let bases = "registry = []\nclass Parent:\n    def __init__(self):\n        registry.append(self)\n";
+        let quiet = "from bases import Parent\nclass Base(Parent):\n    def __init__(self):\n        pass\nclass Child(Base):\n    pass\n";
+        let run = assert_every_order_agrees(&[
+            vec![("bases", bases)],
+            vec![("pkg", quiet)],
+            vec![(
+                "pkg",
+                "from bases import Parent\nclass Base(Parent):\n    pass\nclass Child(Base):\n    pass\n",
+            )],
+            vec![("app", "from pkg import Child\nChild()\n")],
+        ]);
+        assert!(
+            !is_lazy_eligible(&run, "app"),
+            "`Child` inherits `Base.__init__`, which the other `pkg` lacks, so it runs the registering one"
+        );
+    }
+
+    #[test]
+    fn a_record_without_the_class_does_not_make_its_methods_partial() {
+        let bases = "registry = []\nclass Parent:\n    @classmethod\n    def setup(cls):\n        registry.append(cls)\n";
+        let quiet = "class Base:\n    @classmethod\n    def setup(cls):\n        pass\n";
+        let overriding = "from bases import Parent\nclass Base(Parent):\n    @classmethod\n    def setup(cls):\n        pass\n";
+        let run = assert_every_order_agrees(&[
+            vec![("bases", bases), ("quiet", quiet)],
+            vec![("pkg", overriding)],
+            vec![("pkg", overriding)],
+            vec![("pkg", "from quiet import Base\n")],
+            vec![("app", "from pkg import Base\nBase.setup()\n")],
+        ]);
+        assert!(
+            is_lazy_eligible(&run, "app"),
+            "every `Base` that `pkg` defines overrides `setup` quietly, as does the one it re-exports"
+        );
+    }
+
+    #[test]
     fn a_conflicting_mutated_param_position_matches_in_every_cache_order() {
         let run = assert_every_order_agrees(&[
             vec![("config", "settings = object()\n")],

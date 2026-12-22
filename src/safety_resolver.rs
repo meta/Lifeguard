@@ -32,6 +32,7 @@ use crate::hasher::FixedState;
 use crate::module_safety::FunctionSafety;
 use crate::module_safety::FunctionSafetyInfo;
 use crate::mro::ClassHierarchy;
+use crate::mro::for_each_nearest;
 use crate::names::enclosing_module;
 use crate::traits::ModuleNameExt;
 
@@ -117,20 +118,23 @@ impl<'a> InheritedVerdictMap<'a> {
     }
 
     /// Resolve `method` up each MRO `class_fqn` may have, to the first ancestor, in C3
-    /// method resolution order, that defines an exact `Base.method` entry, and join what
-    /// every MRO finds. `class_fqn` itself is skipped — its own method is the caller's.
+    /// method resolution order, that defines an exact `Base.method` entry (and past one
+    /// only some definitions of its class have, to the next), and join every definition
+    /// found. `class_fqn` itself is skipped — its own method is the caller's.
     fn resolve(&self, class_fqn: ModuleName, method: &str) -> Inherited {
-        let nearest = |mro: &[ModuleName]| {
-            mro.iter().skip(1).find_map(|ancestor| {
-                let candidate = ancestor.append_str(method);
-                let (bmod, blocal) = split_at_module_in(self.modules, candidate.as_str())?;
-                Some(self.by_module.get(&bmod)?.get(blocal)?.verdict)
-            })
+        let defines = |ancestor: &ModuleName| {
+            let candidate = ancestor.append_str(method);
+            let (bmod, blocal) = split_at_module_in(self.modules, candidate.as_str())?;
+            let verdict = self.by_module.get(&bmod)?.get(blocal)?.verdict;
+            Some((verdict, self.hierarchy.is_partial_member(&bmod, blocal)))
         };
         let mut verdict: Option<Inherited> = None;
-        self.hierarchy.for_each_linearization(&class_fqn, |mro| {
-            let found = Inherited::from(nearest(mro));
+        let mut join = |found: Option<FunctionSafety>| {
+            let found = Inherited::from(found);
             verdict = Some(verdict.map_or(found, |seen| seen.join(found)));
+        };
+        self.hierarchy.for_each_linearization(&class_fqn, |mro| {
+            for_each_nearest(&mro[1..], defines, &mut join);
         });
         verdict.unwrap_or(Inherited::Undefined)
     }
@@ -267,6 +271,24 @@ impl<'a> SafetyResolver<'a> {
         inherited.get(module.append_str(class_local), method)
     }
 
+    /// Whether `module`.`local`'s own `verdict` clears, together with the inherited one
+    /// when only some definitions of its class define it.
+    fn own_verdict_clears(
+        &self,
+        verdict: FunctionSafety,
+        module: &ModuleName,
+        local: &str,
+    ) -> bool {
+        verdict.is_safe()
+            && (!self.is_partial(module, local) || self.mro_method_verdict(module, local).is_safe())
+    }
+
+    /// Whether only some definitions of `module`.`local`'s class define it.
+    fn is_partial(&self, module: &ModuleName, local: &str) -> bool {
+        self.inherited
+            .is_some_and(|inherited| inherited.hierarchy.is_partial_member(module, local))
+    }
+
     /// The longest prefix of `func_name` naming a module in `self.modules`,
     /// paired with the remaining local name; `None` if unqualified.
     pub(crate) fn split_at_module<'n>(&self, func_name: &'n str) -> Option<(ModuleName, &'n str)> {
@@ -296,11 +318,11 @@ impl<'a> SafetyResolver<'a> {
     /// otherwise where it is defined, or what every MRO of its class inherits.
     fn qualified_safe(&self, module: &ModuleName, local: &str) -> bool {
         if let Some(verdict) = self.own_verdict(module, local) {
-            return verdict.is_safe();
+            return self.own_verdict_clears(verdict, module, local);
         }
         let (target_module, target_local) = self.reexport_definition(*module, local);
         if let Some(verdict) = self.own_verdict(&target_module, target_local) {
-            return verdict.is_safe();
+            return self.own_verdict_clears(verdict, &target_module, target_local);
         }
         match self.mro_method_verdict(&target_module, target_local) {
             Inherited::Undefined => {
@@ -359,7 +381,10 @@ impl<'a> SafetyResolver<'a> {
             && self.own_verdict(&target.0, target.1).is_none()
             && self.mro_method_verdict(&target.0, target.1) == Inherited::Undefined
             && self.reexports_non_definition((*module, local), target);
-        non_definition || self.decorator_safe_at(&target.0, target.1)
+        // An inherited decorator never clears here, so one only some definitions have does not.
+        non_definition
+            || (self.decorator_safe_at(&target.0, target.1)
+                && !self.is_partial(&target.0, target.1))
     }
 
     /// `is_decorator_call_verified_safe` restricted to a qualified name, for the
@@ -435,8 +460,9 @@ impl<'a> SafetyResolver<'a> {
     /// `callee_verdict` resolves a derived one.
     fn recorded_callee_verdict(&self, callee: &ModuleName) -> FunctionSafety {
         self.split_at_module(callee.as_str())
-            .and_then(|(module, local)| self.own_verdict(&module, local))
-            .unwrap_or(FunctionSafety::Unsafe)
+            .map_or(FunctionSafety::Unsafe, |(module, local)| {
+                self.method_callee_verdict(&module, local)
+            })
     }
 
     /// A recorded callee's verdict, treating one that no longer resolves as
@@ -445,8 +471,31 @@ impl<'a> SafetyResolver<'a> {
     /// since interning it would outlive the lookup.
     fn callee_verdict(&self, owner: &ModuleName, method: &str) -> FunctionSafety {
         self.split_at_module(owner.as_str())
-            .and_then(|(module, local)| self.own_verdict(&module, &format!("{local}.{method}")))
-            .unwrap_or(FunctionSafety::Unsafe)
+            .map_or(FunctionSafety::Unsafe, |(module, local)| {
+                self.method_callee_verdict(&module, &format!("{local}.{method}"))
+            })
+    }
+
+    /// `module`.`key`'s verdict as a recorded callee, `Unsafe` without an entry. One only
+    /// some definitions of its class have also carries what the others inherit.
+    fn method_callee_verdict(&self, module: &ModuleName, key: &str) -> FunctionSafety {
+        let Some(verdict) = self.own_verdict(module, key) else {
+            return FunctionSafety::Unsafe;
+        };
+        if !self.is_partial(module, key) {
+            return verdict;
+        }
+        match self.mro_method_verdict(module, key) {
+            // Judged against the class's module, an inherited `UnsafeIfImported` could clear
+            // in it, though the ancestor defining it is elsewhere.
+            Inherited::Defined(inherited) if inherited.has(FunctionSafety::UnsafeIfImported) => {
+                verdict | inherited | FunctionSafety::Unsafe
+            }
+            Inherited::Defined(inherited) => verdict | inherited,
+            // Where no analyzed ancestor defines it, the others run `object`'s or `type`'s.
+            Inherited::Undefined => verdict,
+            Inherited::Partly => FunctionSafety::Unsafe,
+        }
     }
 
     /// Whether one callee's verdict lets the call clear. `UnsafeIfImported`
@@ -529,14 +578,14 @@ impl<'a> SafetyResolver<'a> {
     }
 }
 
-/// What an inherited method resolves to across every MRO its class may have.
+/// What an inherited method resolves to across every lookup its class's MROs allow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Inherited {
-    /// No order reaches a definition.
+    /// No lookup reaches a definition.
     Undefined,
-    /// Every order reaches one; their concerns combined.
+    /// Every lookup reaches one; their concerns combined.
     Defined(FunctionSafety),
-    /// Only some orders reach one, so the call cannot be verified.
+    /// Only some lookups reach one, so the call cannot be verified.
     Partly,
 }
 
@@ -928,6 +977,55 @@ mod tests {
         assert!(
             !resolver.is_call_verified_safe("a.f"),
             "a cycle reaches no definition, so it cannot prove there is no body"
+        );
+    }
+
+    #[test]
+    fn an_inherited_unsafe_if_imported_constructor_does_not_clear_in_the_class_module() {
+        let (pkg, bases) = (ModuleName::from_str("pkg"), ModuleName::from_str("bases"));
+        let class = ModuleName::from_str("pkg.Base");
+        let by_module = AHashMap::from_iter([
+            (
+                pkg,
+                AHashMap::from_iter([(
+                    "Base.__init__".to_owned(),
+                    FunctionSafetyInfo::new(FunctionSafety::Safe),
+                )]),
+            ),
+            (
+                bases,
+                AHashMap::from_iter([(
+                    "Parent.__init__".to_owned(),
+                    FunctionSafetyInfo::new(FunctionSafety::UnsafeIfImported),
+                )]),
+            ),
+        ]);
+        let modules = AHashSet::from_iter([pkg, bases]);
+        let hierarchy = ClassHierarchy {
+            bases: AHashMap::from_iter([(class, vec![ModuleName::from_str("bases.Parent")])]),
+            partial_members: AHashMap::from_iter([(
+                pkg,
+                AHashSet::from_iter(["Base.__init__".to_owned()]),
+            )]),
+            ..ClassHierarchy::default()
+        };
+        let callees = AHashMap::from_iter([(
+            class,
+            ConstructorCallees {
+                metaclass: None,
+                mask: crate::cache::own_constructor_bit("__init__"),
+                extra: vec![],
+            },
+        )]);
+        let inherited = InheritedVerdictMap::new(&hierarchy, &modules, &by_module);
+        let resolver = SafetyResolver::new(&modules, &by_module)
+            .with_inherited(&inherited)
+            .with_constructor_callees(&callees);
+
+        assert_eq!(
+            resolver.recorded_constructor_clears_all(&class, &pkg),
+            Some(false),
+            "the `pkg` without `__init__` runs `bases.Parent.__init__`, which mutates `bases`"
         );
     }
 }

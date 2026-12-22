@@ -14,6 +14,7 @@
 use pyrefly_python::module_name::ModuleName;
 
 use crate::hasher::AHashMap;
+use crate::hasher::AHashSet;
 use crate::hasher::HashMapExt;
 
 /// The C3 linearization (method resolution order) of `class_fqn`, most-derived
@@ -39,6 +40,10 @@ pub fn c3_linearize(
 pub struct ClassHierarchy {
     pub bases: AHashMap<ModuleName, Vec<ModuleName>>,
     pub variants: AHashMap<ModuleName, Vec<Vec<ModuleName>>>,
+    /// Module -> the `Class.member` keys only some definitions of their class define.
+    pub partial_members: AHashMap<ModuleName, AHashSet<String>>,
+    /// Classes only some of whose definitions declare a metaclass.
+    pub partial_metaclasses: AHashSet<ModuleName>,
 }
 
 impl From<AHashMap<ModuleName, Vec<ModuleName>>> for ClassHierarchy {
@@ -103,6 +108,31 @@ impl ClassHierarchy {
             ));
         }
     }
+
+    /// Whether only some definitions of `module`.`key`'s class define it.
+    pub fn is_partial_member(&self, module: &ModuleName, key: &str) -> bool {
+        self.partial_members
+            .get(module)
+            .is_some_and(|keys| keys.contains(key))
+    }
+}
+
+/// Visit each definition a lookup along `mro` may stop at, then `None` if it may run off
+/// the end. `find`'s `true` marks one only some of its class's definitions have.
+pub fn for_each_nearest<T>(
+    mro: &[ModuleName],
+    mut find: impl FnMut(&ModuleName) -> Option<(T, bool)>,
+    mut visit: impl FnMut(Option<T>),
+) {
+    for class in mro {
+        if let Some((found, partial)) = find(class) {
+            visit(Some(found));
+            if !partial {
+                return;
+            }
+        }
+    }
+    visit(None);
 }
 
 /// Combinations of base lists `ClassHierarchy::for_each_linearization` enumerates.

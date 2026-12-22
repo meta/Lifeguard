@@ -33,6 +33,7 @@ use crate::hasher::HashSetExt;
 use crate::module_safety::FunctionSafetyInfo;
 use crate::module_safety::SafetyResult;
 use crate::mro::ClassHierarchy;
+use crate::traits::ModuleNameExt;
 
 impl LibraryCache {
     /// Propagate function_safety entries through re-exports and assigned aliases.
@@ -143,7 +144,11 @@ impl LibraryCache {
     /// - missing_imports: intersection (only truly missing if unresolved everywhere)
     /// - safety: most conservative (most errors)
     pub fn merge_dep_caches(&mut self, dep_caches: Vec<LibraryCache>) -> MergedClassFacts {
-        let mut merged = MergedClassFacts::default();
+        let caches: Vec<&LibraryCache> = std::iter::once(&*self).chain(&dep_caches).collect();
+        let mut merged = MergedClassFacts {
+            partial: partial_definitions(&caches),
+            ..MergedClassFacts::default()
+        };
         let extra_modules: usize = dep_caches.iter().map(|d| d.modules.len()).sum();
         self.modules.reserve(extra_modules);
 
@@ -211,6 +216,117 @@ impl LibraryCache {
     }
 }
 
+/// What only some definitions of a class declare, over the modules more than one cache has.
+/// A record that only re-exports `Class` is not a definition.
+#[derive(Default)]
+pub(crate) struct PartialDefinitions {
+    /// Module -> its `Class.member` keys.
+    pub(crate) members: AHashMap<ModuleName, AHashSet<String>>,
+    /// Classes only some definitions give a metaclass.
+    pub(crate) metaclasses: AHashSet<ModuleName>,
+}
+
+/// One record's definition of a class: the members it gives it, and whether it names a metaclass.
+#[derive(Default)]
+struct ClassDefinition<'c> {
+    members: AHashSet<&'c str>,
+    metaclass: bool,
+}
+
+fn partial_definitions(caches: &[&LibraryCache]) -> PartialDefinitions {
+    let mut module_records: AHashMap<ModuleName, usize> = AHashMap::new();
+    for module in caches.iter().flat_map(|cache| &cache.modules) {
+        *module_records.entry(module.name).or_default() += 1;
+    }
+    // Per module, each defining record's classes.
+    let mut definitions: AHashMap<ModuleName, Vec<AHashMap<&str, ClassDefinition<'_>>>> =
+        AHashMap::new();
+    for cache in caches {
+        let duplicated: AHashMap<&str, &CachedModule> = cache
+            .modules
+            .iter()
+            .filter(|module| module_records[&module.name] > 1)
+            .map(|module| (module.name.as_str(), module))
+            .collect();
+        if duplicated.is_empty() {
+            continue;
+        }
+        let module_names: AHashSet<&str> = cache.modules.iter().map(|m| m.name.as_str()).collect();
+        let with_metaclass: AHashSet<ModuleName> = cache
+            .class_metaclasses
+            .iter()
+            .map(|(class, _)| *class)
+            .collect();
+        let mut classes: AHashMap<ModuleName, AHashMap<&str, ClassDefinition<'_>>> =
+            AHashMap::new();
+        for (class, _) in &cache.class_bases {
+            if let Some((module, local)) = owning_module(class.as_str(), &module_names)
+                && let Some(record) = duplicated.get(module)
+            {
+                let definition = classes
+                    .entry(record.name)
+                    .or_default()
+                    .entry(local)
+                    .or_default();
+                definition.metaclass = with_metaclass.contains(class);
+            }
+        }
+        for (module, mut defined) in classes {
+            for key in duplicated[module.as_str()].function_safety.keys() {
+                if let Some((class, member)) = key.rsplit_once('.')
+                    && let Some(definition) = defined.get_mut(class)
+                {
+                    definition.members.insert(member);
+                }
+            }
+            definitions.entry(module).or_default().push(defined);
+        }
+    }
+
+    let mut partial = PartialDefinitions::default();
+    for (module, defining) in definitions {
+        let mut definers: AHashMap<&str, usize> = AHashMap::new();
+        let mut metaclass_givers: AHashMap<&str, usize> = AHashMap::new();
+        let mut givers: AHashMap<(&str, &str), usize> = AHashMap::new();
+        for (&class, definition) in defining.iter().flatten() {
+            *definers.entry(class).or_default() += 1;
+            if definition.metaclass {
+                *metaclass_givers.entry(class).or_default() += 1;
+            }
+            for &member in &definition.members {
+                *givers.entry((class, member)).or_default() += 1;
+            }
+        }
+        partial.metaclasses.extend(
+            metaclass_givers
+                .into_iter()
+                .filter(|(class, n)| *n < definers[class])
+                .map(|(class, _)| module.append_str(class)),
+        );
+        let members: AHashSet<String> = givers
+            .into_iter()
+            .filter(|((class, _), n)| *n < definers[class])
+            .map(|((class, member), _)| format!("{class}.{member}"))
+            .collect();
+        if !members.is_empty() {
+            partial.members.insert(module, members);
+        }
+    }
+    partial
+}
+
+/// The longest prefix of `class` naming one of `modules`, and the class's name within it.
+fn owning_module<'n>(class: &'n str, modules: &AHashSet<&str>) -> Option<(&'n str, &'n str)> {
+    let mut end = class.len();
+    while let Some(dot) = class[..end].rfind('.') {
+        if modules.contains(&class[..dot]) {
+            return Some((&class[..dot], &class[dot + 1..]));
+        }
+        end = dot;
+    }
+    None
+}
+
 /// Merge `incoming` into `fs[attr]`, inserting a clone if absent. Returns whether
 /// the entry changed (so callers can decide whether to reprocess dependents).
 /// Borrows `incoming` so the caller need not clone it before a merge that only
@@ -271,10 +387,12 @@ impl CachedModule {
                 }
             }
         }
-        extend_deduped(&mut self.mutation_candidates, mutation_candidates);
-        extend_deduped(&mut self.forwarded_params, forwarded_params);
-        // Unlike the two above, property candidates are resolved independently of
-        // each other, so they can simply be sorted and deduped.
+        self.mutation_candidates.extend(mutation_candidates);
+        self.mutation_candidates.sort_unstable();
+        self.mutation_candidates.dedup();
+        self.forwarded_params.extend(forwarded_params);
+        self.forwarded_params.sort_unstable();
+        self.forwarded_params.dedup();
         self.property_candidates.extend(property_candidates);
         self.property_candidates.sort_unstable();
         self.property_candidates.dedup();
@@ -437,7 +555,11 @@ impl ClassBases {
                 variants.insert(class_fqn, lists);
             }
         }
-        ClassHierarchy { bases, variants }
+        ClassHierarchy {
+            bases,
+            variants,
+            ..ClassHierarchy::default()
+        }
     }
 }
 
@@ -495,6 +617,7 @@ mod tests {
     use super::*;
     use crate::effects::ArgSlot;
     use crate::module_safety::ForwardedParam;
+    use crate::module_safety::FunctionSafety;
     use crate::module_safety::ParamPosition;
 
     fn forwarded(function: &str, param: &str, callee: &str) -> ForwardedParam {
@@ -579,6 +702,91 @@ mod tests {
                 "each list is kept for the lookups that take the nearest definition",
             );
         }
+    }
+
+    /// One library shipping `module` with `classes` (those in `with_metaclass` naming a
+    /// metaclass) and the function keys `keys`.
+    fn library(
+        module: &str,
+        classes: &[&str],
+        with_metaclass: &[&str],
+        keys: &[&str],
+    ) -> LibraryCache {
+        let mut record = CachedModule::empty(ModuleName::from_str(module));
+        record.function_safety = keys
+            .iter()
+            .map(|key| {
+                (
+                    key.to_string(),
+                    FunctionSafetyInfo::new(FunctionSafety::Safe),
+                )
+            })
+            .collect();
+        LibraryCache {
+            modules: vec![record],
+            class_bases: classes
+                .iter()
+                .map(|c| (ModuleName::from_str(c), vec![]))
+                .collect(),
+            class_metaclasses: with_metaclass
+                .iter()
+                .map(|c| (ModuleName::from_str(c), ModuleName::from_str("meta.Quiet")))
+                .collect(),
+            ..LibraryCache::default()
+        }
+    }
+
+    #[test]
+    fn only_records_defining_a_class_decide_its_partial_members() {
+        let overriding = library("pkg", &["pkg.Base"], &[], &["Base.setup"]);
+        let inheriting = library("pkg", &["pkg.Base"], &[], &[]);
+        let re_exporting = library("pkg", &[], &[], &[]);
+
+        assert!(
+            partial_definitions(&[&overriding, &overriding, &re_exporting])
+                .members
+                .is_empty(),
+            "a record re-exporting `Base` does not define a `Base` that could lack `setup`"
+        );
+        assert_eq!(
+            partial_definitions(&[&re_exporting, &inheriting, &overriding]).members,
+            AHashMap::from_iter([(
+                ModuleName::from_str("pkg"),
+                AHashSet::from_iter(["Base.setup".to_owned()])
+            )]),
+            "one `Base` overrides `setup` and the other inherits it, in any order"
+        );
+        let other = library("other", &["other.Base"], &[], &[]);
+        assert!(
+            partial_definitions(&[&overriding, &other])
+                .members
+                .is_empty(),
+            "a class of the same name in another module is another class"
+        );
+    }
+
+    #[test]
+    fn only_records_defining_a_class_decide_its_partial_metaclass() {
+        let declaring = library(
+            "pkg",
+            &["pkg.Base", "pkg.Once"],
+            &["pkg.Base", "pkg.Once"],
+            &[],
+        );
+        let inheriting = library("pkg", &["pkg.Base"], &[], &[]);
+        let re_exporting = library("pkg", &[], &[], &[]);
+
+        assert_eq!(
+            partial_definitions(&[&inheriting, &re_exporting, &declaring]).metaclasses,
+            AHashSet::from_iter([ModuleName::from_str("pkg.Base")]),
+            "one `Base` names a metaclass and the other does not; `Once` has one definition"
+        );
+        assert!(
+            partial_definitions(&[&declaring, &re_exporting])
+                .metaclasses
+                .is_empty(),
+            "a record re-exporting `Base` does not define a `Base` that could lack a metaclass"
+        );
     }
 
     #[test]
