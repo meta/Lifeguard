@@ -2153,10 +2153,7 @@ impl<'a> SourceAnalyzer<'a> {
             x.range.start()
         );
         let out = self.run_body(x, output);
-        output.effects.merge(out.effects);
-        output
-            .all_called_import_names
-            .extend(out.all_called_import_names);
+        output.merge_function_body(out);
     }
 
     /// Extract the exception type name from a raise expression.
@@ -2756,6 +2753,7 @@ impl<'a> Analyzer<'a> for SourceAnalyzer<'a> {
         self.check_names_only_in_stub(&mut output);
         self.check_patch_windows(&mut output);
         mark_called_imports(&mut output);
+        output.finish_main_guard_reads(&self.info.module_name);
         AnalyzedModule {
             module_effects: output,
             definitions: self.info.definitions,

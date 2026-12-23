@@ -63,9 +63,11 @@ pub(super) fn compute_side_effect_imports(analysis_map: &AnalysisMap) -> SideEff
                 return (*module_name, AHashSet::new());
             };
 
+            let effects = &output.module_effects;
             let side_effects: AHashSet<ModuleName> = module_pending
-                .difference(&output.module_effects.all_called_import_names)
-                .filter(|m| output.module_effects.eager_imports.contains(m))
+                .difference(&effects.unguarded_called_import_names)
+                .filter(|m| !effects.main_guard_reads.contains(m))
+                .filter(|m| effects.eager_imports.contains(m))
                 .copied()
                 .collect();
 

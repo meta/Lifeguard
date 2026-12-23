@@ -26,20 +26,33 @@ use crate::cache::artifact::CachedSafety;
 use crate::hasher::AHashSet;
 
 /// One module's `__main__` guard provenance: which import edges only a guard
-/// body writes.
+/// body writes, and which module-level imports only a guard body reads.
 ///
-/// Per-fact provenance lives on the facts themselves; only edges need a record
-/// here, because an edge is a set member rather than an occurrence and so has
-/// nowhere to carry a flag.
+/// Per-fact provenance lives on the facts themselves; only edges and reads need
+/// a record here, because they are set members rather than occurrences and so
+/// have nowhere to carry a flag.
 #[derive(Default, Serialize, Deserialize)]
 pub struct MainGuardFacts {
     /// Edges no module-scope statement outside a guard writes.
     imports: AHashSet<ModuleName>,
+    /// Eager module-level imports nothing outside a guard reads.
+    reads: AHashSet<ModuleName>,
 }
 
 impl MainGuardFacts {
     pub(crate) fn new(imports: AHashSet<ModuleName>) -> Self {
-        Self { imports }
+        Self {
+            imports,
+            reads: AHashSet::default(),
+        }
+    }
+
+    pub(crate) fn with_reads(self, reads: AHashSet<ModuleName>) -> Self {
+        Self { reads, ..self }
+    }
+
+    pub(crate) fn reads(&self) -> &AHashSet<ModuleName> {
+        &self.reads
     }
 
     pub(crate) fn imports(&self) -> &AHashSet<ModuleName> {
@@ -50,8 +63,10 @@ impl MainGuardFacts {
     ///
     /// Guard-only edges intersect, like missing imports and for the same
     /// reason: one producer seeing an edge unguarded is enough to keep it.
+    /// Guard-only reads union, like the side-effect imports they become.
     pub(crate) fn merge(&mut self, other: MainGuardFacts) {
         self.imports.retain(|m| other.imports.contains(m));
+        self.reads.extend(other.reads);
     }
 }
 
@@ -75,6 +90,10 @@ pub(super) fn drop_main_guarded(module: &mut CachedModule) -> usize {
         subclass_candidates,
         main_guard,
     } = module;
+
+    // A read only the guard made goes with it, leaving the import unused. Before the edge
+    // filter below, so an import the guard both writes and reads goes entirely.
+    side_effect_imports.extend(main_guard.reads.iter().copied());
 
     // An edge written only inside the guard is not a dependency of this module:
     // the body never runs here, and a function defined in it is never even

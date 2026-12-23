@@ -19,6 +19,8 @@ use crate::cache::ConstructorCallees;
 use crate::cache::LibraryCache;
 use crate::config::AnalysisConfig;
 use crate::debug::report_memory;
+use crate::hasher::AHashMap;
+use crate::hasher::AHashSet;
 use crate::imports::ImportGraph;
 use crate::module_safety;
 use crate::output::LifeGuardAnalysis;
@@ -134,6 +136,7 @@ pub struct WholeProgramFacts {
     pub import_graph: ImportGraph,
     pub exports: crate::exports::Exports,
     pub side_effect_imports: project::SideEffectMap,
+    pub main_guard_reads: AHashMap<ModuleName, AHashSet<ModuleName>>,
     pub class_bases: Vec<(ModuleName, Vec<ModuleName>)>,
     pub class_metaclasses: Vec<(ModuleName, ModuleName)>,
     pub constructor_callees: Vec<(ModuleName, ConstructorCallees)>,
@@ -147,6 +150,7 @@ pub struct LibraryAnalysisFacts {
     pub import_graph: ImportGraph,
     pub exports: crate::exports::Exports,
     pub side_effect_imports: project::SideEffectMap,
+    pub main_guard_reads: AHashMap<ModuleName, AHashSet<ModuleName>>,
     pub class_bases: Vec<(ModuleName, Vec<ModuleName>)>,
     pub class_metaclasses: Vec<(ModuleName, ModuleName)>,
     pub constructor_callees: Vec<(ModuleName, ConstructorCallees)>,
@@ -172,6 +176,7 @@ impl LibraryAnalysisFacts {
             self.class_properties,
         );
         cache.set_constructor_callees(self.constructor_callees);
+        cache.set_main_guard_reads(self.main_guard_reads);
         cache
     }
 }
@@ -253,6 +258,7 @@ fn run_ast_passes(
         import_graph,
         exports,
         side_effect_imports: output.side_effect_imports,
+        main_guard_reads: output.main_guard_reads,
         class_bases: output.class_bases,
         class_metaclasses: output.class_metaclasses,
         constructor_callees: output.constructor_callees,
@@ -293,6 +299,7 @@ pub fn analyze_library(
         import_graph,
         exports,
         side_effect_imports,
+        main_guard_reads,
         class_bases,
         class_metaclasses,
         constructor_callees,
@@ -303,6 +310,7 @@ pub fn analyze_library(
         import_graph,
         exports,
         side_effect_imports,
+        main_guard_reads,
         class_bases,
         class_metaclasses,
         constructor_callees,
@@ -323,6 +331,7 @@ pub fn process_source_map(
         import_graph,
         exports,
         side_effect_imports,
+        main_guard_reads: _,
         class_bases: _,
         class_metaclasses: _,
         constructor_callees: _,

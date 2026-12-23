@@ -298,9 +298,9 @@ quux.sub  # from import: should add baz.quux.sub
     fn assert_called_import(code: &str, import: &str) {
         let out = run_analysis(code);
         assert!(
-            out.all_called_import_names
+            out.unguarded_called_import_names
                 .contains(&ModuleName::from_str(import)),
-            "Expected {import} in all_called_import_names"
+            "Expected {import} in unguarded_called_import_names"
         );
     }
 

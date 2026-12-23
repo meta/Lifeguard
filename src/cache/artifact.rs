@@ -453,6 +453,15 @@ impl LibraryCache {
         self.class_properties = class_properties;
     }
 
+    /// Attach each module's guard-only reads, which the analysis keeps apart from its safety.
+    pub fn set_main_guard_reads(&mut self, mut reads: AHashMap<ModuleName, AHashSet<ModuleName>>) {
+        for module in &mut self.modules {
+            if let Some(module_reads) = reads.remove(&module.name) {
+                module.main_guard = std::mem::take(&mut module.main_guard).with_reads(module_reads);
+            }
+        }
+    }
+
     /// Attach the map phase's resolved constructor callees (class FQN -> the
     /// functions its instantiation runs).
     pub fn set_constructor_callees(

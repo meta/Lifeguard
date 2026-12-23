@@ -64,6 +64,11 @@ pub fn run_analysis(
     let side_effect_imports = time("  Computing side-effect imports", || {
         compute_side_effect_imports(&analysis_map)
     });
+    let main_guard_reads = analysis_map
+        .iter()
+        .filter(|(_, analyzed)| !analyzed.module_effects.main_guard_reads.is_empty())
+        .map(|(name, analyzed)| (*name, analyzed.module_effects.main_guard_reads.clone()))
+        .collect();
     let info = time("  Building project info", || {
         ProjectInfo::new(analysis_map, exports)
     });
@@ -109,6 +114,7 @@ pub fn run_analysis(
     AnalysisOutput {
         safety_map,
         side_effect_imports,
+        main_guard_reads,
         parse_errors,
         class_bases,
         class_metaclasses,

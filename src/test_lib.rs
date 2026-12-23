@@ -1116,6 +1116,7 @@ pub fn build_library_cache(sources: &TestSources) -> LibraryCache {
         output.class_properties,
     );
     cache.set_constructor_callees(output.constructor_callees);
+    cache.set_main_guard_reads(output.main_guard_reads);
     cache
 }
 

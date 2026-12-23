@@ -105,6 +105,7 @@ pub struct ParentIter<'a> {
 impl Iterator for ParentIter<'_> {
     type Item = (ModuleName, usize);
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         let pos = self.s[..self.end].rfind('.')?;
         self.end = pos;

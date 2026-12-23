@@ -1114,6 +1114,60 @@ mod tests {
         );
     }
 
+    /// An import read only inside a `__main__` guard is unused where the guard does not run, so
+    /// there it is a side-effect import. `mixed` reads it outside the guard; `guarded` imports it
+    /// there.
+    #[test]
+    fn main_guard_reads_apply_only_to_the_entry_module() {
+        let cli = r#"
+            import not_in_db
+
+            def main():
+                return 0
+        "#;
+        let launcher = r#"
+            from cli import main
+
+            if __name__ == "__main__":
+                def run():
+                    return main()
+
+                main()
+        "#;
+        let mixed = r#"
+            from cli import main
+
+            run = main
+            if __name__ == "__main__":
+                main()
+        "#;
+        let guarded = r#"
+            if __name__ == "__main__":
+                from cli import main
+                main()
+        "#;
+        let modules = vec![
+            ("cli", cli),
+            ("entry", launcher),
+            ("library", launcher),
+            ("mixed", mixed),
+            ("guarded", guarded),
+        ];
+
+        let options = entry_as_main_options();
+        assert_paths_agree_sharded_with_options(&modules, &options);
+        let run = run_serialized(&modules, Shards::new(1), &options);
+        let has_dep = |module: &str| {
+            run.analysis()
+                .output
+                .lazy_eligible
+                .get(&ModuleName::from_str(module))
+                .is_some_and(|deps| deps.contains(&ModuleName::from_str("cli")))
+        };
+        assert!(!has_dep("entry"), "the entry module reads `main`");
+        assert!(has_dep("library"), "`library` never reads `main`");
+    }
+
     /// A mutation candidate is not an error when the guard filter runs: the
     /// reduce confirms it later and *then* emits `ImportedVarArgument`.
     /// Filtering only the errors the map recorded would let a guarded call back

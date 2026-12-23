@@ -96,15 +96,14 @@ its source range; `ReduceWorkspace::resolve` drops what those ranges produced fo
 that is not `--main-module`. The whole-program path reaches the same place differently, by
 pruning the branch out of the AST in `AnalysisConfig::lg_pruned_if_branches`.
 
-Those two readings agree only on facts that carry a `TextRange`: errors, eager-loading
-overrides, and mutation/property candidates. AST pruning also removes things the reduce has no
-range to filter on — import edges (`imports.rs`), implicit and side-effect imports, and the
-bindings in `pyrefly/definitions.rs`. A guarded `import` of a failing module in a non-entry
-module therefore survives on the incremental path and not on the whole-program one. The
-direction is fail-safe (the incremental path keeps more, so its verdicts are the conservative
-ones), but it is a real divergence, and on large targets it is the dominant one: with
-`--main-module` set, `launcher_with_publish` goes from 569 divergent modules to 4937. Closing
-it means carrying guard-derived edges in the cache for the reduce to drop.
+Those two readings agree on facts that carry a guard flag: errors, eager-loading overrides,
+and mutation/property candidates. Set-valued facts carry their guard provenance in
+`MainGuardFacts`: import edges only a guard writes are dropped, and module-level imports only
+a guard reads become side-effect imports, as they are once the guard is pruned. Implicit
+imports and the bindings in `pyrefly/definitions.rs` carry none yet. A guard's attribute reads
+(`np.random.seed()`) therefore leave implicit imports the incremental path keeps, which is
+conservative; a guard's calls can also count a submodule as loaded for the modules that
+import it, which hides an implicit import from them.
 
 ### Key Modules
 

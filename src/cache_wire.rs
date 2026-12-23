@@ -87,6 +87,7 @@ struct WireModule {
     ambiguous_imports: Vec<NameId>,
     side_effect_imports: Vec<NameId>,
     main_guard_imports: Vec<NameId>,
+    main_guard_reads: Vec<NameId>,
     function_safety: Vec<(String, WireFunctionSafetyInfo)>,
     mutation_candidates: Vec<WireMutationCandidate>,
     property_candidates: Vec<WirePropertyCandidate>,
@@ -268,6 +269,7 @@ fn collect_module_names(module: &CachedModule, names: &mut AHashSet<ModuleName>)
     // A subset of `imports` in practice, but collected explicitly so the table
     // does not depend on that holding.
     names.extend(module.main_guard.imports().iter().copied());
+    names.extend(module.main_guard.reads().iter().copied());
     if let CachedSafety::Ok(safety) = &module.safety {
         names.extend(safety.implicit_imports.iter().copied());
     }
@@ -604,6 +606,7 @@ impl WireModule {
             ambiguous_imports: table.encode_sorted(&module.ambiguous_imports),
             side_effect_imports: table.encode_sorted(&module.side_effect_imports),
             main_guard_imports: table.encode_sorted(module.main_guard.imports()),
+            main_guard_reads: table.encode_sorted(module.main_guard.reads()),
             function_safety: function_safety
                 .into_iter()
                 .map(|(name, info)| (name.clone(), WireFunctionSafetyInfo::encode(info, table)))
@@ -642,7 +645,8 @@ impl WireModule {
             missing_imports: decode_name_set(names, self.missing_imports)?,
             ambiguous_imports: decode_name_set(names, self.ambiguous_imports)?,
             side_effect_imports: decode_name_set(names, self.side_effect_imports)?,
-            main_guard: MainGuardFacts::new(decode_name_set(names, self.main_guard_imports)?),
+            main_guard: MainGuardFacts::new(decode_name_set(names, self.main_guard_imports)?)
+                .with_reads(decode_name_set(names, self.main_guard_reads)?),
             function_safety: self
                 .function_safety
                 .into_iter()
@@ -1028,7 +1032,8 @@ mod tests {
             name: mn("pkg.zeta"),
             main_guard: MainGuardFacts::new(
                 [mn("guard.zeta"), mn("guard.alpha")].into_iter().collect(),
-            ),
+            )
+            .with_reads([mn("read.zeta"), mn("read.alpha")].into_iter().collect()),
             property_candidates: arrange(
                 reversed,
                 vec![property("pkg.Zeta.attr"), property("pkg.Alpha.attr")],
@@ -1179,6 +1184,10 @@ mod tests {
         assert!(
             wire.main_guard_imports.is_sorted(),
             "main-guard imports must encode sorted"
+        );
+        assert!(
+            wire.main_guard_reads.is_sorted(),
+            "main-guard reads must encode sorted"
         );
         assert!(
             wire.property_candidates

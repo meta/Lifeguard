@@ -45,8 +45,12 @@ pub struct ModuleEffects {
     // Set of all pending import names across all scopes, for O(1) membership checks.
     pub all_pending_import_names: AHashSet<ModuleName>,
 
-    // Set of all called import names across all scopes, for O(1) membership checks.
-    pub all_called_import_names: AHashSet<ModuleName>,
+    // Called import names across all scopes, read outside `__main__` guard bodies.
+    pub unguarded_called_import_names: AHashSet<ModuleName>,
+
+    // Called import names read inside guard bodies; once the traversal ends, only the eager
+    // module-level imports nothing else reads.
+    pub main_guard_reads: AHashSet<ModuleName>,
 
     // list of functions called in the module
     pub called_functions: AHashSet<ModuleName>,
@@ -79,7 +83,8 @@ impl ModuleEffects {
             pending_imports: AHashMap::new(),
             aliased_imports: AHashMap::new(),
             all_pending_import_names: AHashSet::new(),
-            all_called_import_names: AHashSet::new(),
+            unguarded_called_import_names: AHashSet::new(),
+            main_guard_reads: AHashSet::new(),
             called_functions: AHashSet::new(),
             indirectly_called_methods: AHashMap::new(),
             eager_imports: AHashSet::new(),
@@ -108,6 +113,31 @@ impl ModuleEffects {
         self.in_main_guard = outer;
     }
 
+    /// Fold in the effects and called import names of a function body analyzed on its own.
+    pub fn merge_function_body(&mut self, body: ModuleEffects) {
+        self.effects.merge(body.effects);
+        self.main_guard_reads.extend(body.main_guard_reads);
+        self.called_import_names()
+            .extend(body.unguarded_called_import_names);
+    }
+
+    pub fn finish_main_guard_reads(&mut self, module: &ModuleName) {
+        let pending = self.pending_imports.get(module);
+        self.main_guard_reads.retain(|m| {
+            !self.unguarded_called_import_names.contains(m)
+                && pending.is_some_and(|p| p.contains(m))
+                && self.eager_imports.contains(m)
+        });
+    }
+
+    fn called_import_names(&mut self) -> &mut AHashSet<ModuleName> {
+        if self.in_main_guard {
+            &mut self.main_guard_reads
+        } else {
+            &mut self.unguarded_called_import_names
+        }
+    }
+
     pub fn add_file_error(&mut self, error: String, range: TextRange) {
         let err = FileError { error, range };
         self.file_errors.push(err);
@@ -126,7 +156,7 @@ impl ModuleEffects {
             .entry(*scope)
             .or_default()
             .insert(import);
-        self.all_called_import_names.insert(import);
+        self.called_import_names().insert(import);
     }
 
     pub fn scope_has_effect(&self, scope: &ModuleName, kind: EffectKind) -> bool {

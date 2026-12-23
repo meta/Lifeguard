@@ -29,6 +29,8 @@ mod tests {
     use lifeguard::errors::ErrorKind;
     use lifeguard::errors::SafetyError;
     use lifeguard::exports::Exports;
+    use lifeguard::find_sources::build_source_db;
+    use lifeguard::find_sources::make_source_map;
     use lifeguard::hasher::AHashMap;
     use lifeguard::hasher::AHashSet;
     use lifeguard::hasher::HashMapExt;
@@ -49,11 +51,14 @@ mod tests {
     use lifeguard::project::SideEffectMap;
     use lifeguard::pyrefly::module_name::ModuleName;
     use lifeguard::runner::Options;
+    use lifeguard::runner::analyze_library;
     use lifeguard::runner::default_python_version;
     use lifeguard::safety_resolver::is_call_verified_safe;
     use lifeguard::test_lib::TestSources;
     use lifeguard::test_lib::build_library_cache;
+    use lifeguard::test_lib::populate_temp_dir;
     use lifeguard::test_lib::reduce_workspace_from_merged;
+    use lifeguard::test_lib::test_options;
     use ruff_text_size::TextRange;
 
     /// A record whose only callee is the class's own `__init__`.
@@ -230,6 +235,7 @@ mod tests {
             output.class_properties,
         );
         cache.set_constructor_callees(output.constructor_callees);
+        cache.set_main_guard_reads(output.main_guard_reads);
         cache
     }
 
@@ -315,10 +321,10 @@ mod tests {
             std::mem::size_of::<lifeguard::cache::ConstructorCallees>(),
             40,
         );
-        assert_eq!(std::mem::size_of::<CachedModule>(), 376);
+        assert_eq!(std::mem::size_of::<CachedModule>(), 408);
         assert_eq!(std::mem::size_of::<CachedSafety>(), 80);
         assert_eq!(std::mem::size_of::<CachedModuleSafety>(), 80);
-        assert_eq!(std::mem::size_of::<MainGuardFacts>(), 32);
+        assert_eq!(std::mem::size_of::<MainGuardFacts>(), 64);
         assert_eq!(std::mem::size_of::<lifeguard::errors::SafetyError>(), 24);
         assert_eq!(std::mem::size_of::<CachedExports>(), 72);
         assert_eq!(std::mem::size_of::<CachedReturnType>(), 16);
@@ -678,6 +684,43 @@ mod tests {
 
         let a = module(&loaded, "a");
         assert!(a.side_effect_imports.contains(&mn("unused_dep")));
+    }
+
+    /// A guard-only read is a module-level fact, so it reaches the cache whether or not the
+    /// module's own analysis succeeded, and the reduce restores it as a side-effect import.
+    #[test]
+    fn guard_reads_survive_a_module_analysis_error() {
+        let dir = populate_temp_dir(&[
+            ("cli.py", "def main():\n    return 0\n"),
+            (
+                "entry.py",
+                "from cli import main\n\nif __name__ == '__main__':\n    main()\n",
+            ),
+        ]);
+        let options = test_options();
+        let side_effect_imports = |analysis_errors: bool| {
+            let (db, _) = build_source_db(dir.path(), None, options.python_version).unwrap();
+            let facts = analyze_library(make_source_map(db), dir.path(), &options).unwrap();
+            if analysis_errors {
+                facts.safety_map.insert(
+                    mn("entry"),
+                    SafetyResult::AnalysisError(std::io::Error::other("analysis failed").into()),
+                );
+            }
+            let resolved = reduce_workspace_from_merged(
+                facts.into_cache(),
+                AHashSet::default(),
+                MergedClassFacts::default(),
+            )
+            .resolve(Some(mn("cli")));
+            resolved_module(&resolved, "entry")
+                .side_effect_imports
+                .clone()
+        };
+
+        let expected = side_effect_imports(false);
+        assert!(!expected.is_empty(), "`main` is read only in the guard");
+        assert_eq!(side_effect_imports(true), expected);
     }
 
     #[test]

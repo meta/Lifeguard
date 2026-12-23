@@ -36,6 +36,8 @@ pub enum ExecutionMode {
 pub struct AnalysisOutput {
     pub safety_map: SafetyMap,
     pub side_effect_imports: SideEffectMap,
+    /// The eager imports only a `__main__` guard reads, for each module that has any.
+    pub main_guard_reads: AHashMap<ModuleName, AHashSet<ModuleName>>,
     pub parse_errors: ParseErrors,
     /// Class FQN -> base-class FQNs, for reduce-time MRO resolution of inherited
     /// `Class.method` calls.
