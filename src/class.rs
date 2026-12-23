@@ -60,9 +60,14 @@ impl Class {
         self.fields.iter().find(|f| f.name == *name)
     }
 
-    /// Whether this body binds `name`, and if so whether any binding is a property.
+    /// Whether this body defines `name` with a `def`, and if so whether any is a property.
+    /// Skipping assignments makes a rare false unsafe: the reduce would need every class's.
     pub fn binding(&self, name: &Name) -> Option<bool> {
-        let mut fields = self.fields.iter().filter(|f| f.name == *name).peekable();
+        let mut fields = self
+            .fields
+            .iter()
+            .filter(|f| f.name == *name && f.kind != FieldKind::ClassVar)
+            .peekable();
         fields.peek()?;
         Some(fields.any(|f| f.kind == FieldKind::Property))
     }

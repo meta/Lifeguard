@@ -934,10 +934,10 @@ mod tests {
         assert_failing(&run_lifeguard_analysis(&modules), vec!["features"]);
     }
 
-    /// A subclass attribute of the same name shadows the base's property, so no getter runs;
+    /// A subclass method of the same name shadows the base's property, so no getter runs;
     /// and an inherited getter that touches nothing shared stays safe.
     #[test]
-    fn a_shadowed_or_safe_inherited_property_stays_safe() {
+    fn a_method_shadowed_or_safe_inherited_property_stays_safe() {
         let base = r#"
             class Base(set):
                 mapping = {}
@@ -958,13 +958,16 @@ mod tests {
             from base import Base
 
             class Shadow(Base):
-                PATTERN = 2
+                def PATTERN(self):
+                    return 2
 
             class Plain(Base):
                 pass
 
-            PATTERN = Shadow().PATTERN
-            VALUE = Plain().value
+            shadow = Shadow()
+            PATTERN = shadow.PATTERN
+            plain = Plain()
+            VALUE = plain.value
         "#;
         let modules = vec![("base", base), ("reader", reader)];
         assert_paths_agree_sharded(&modules);
@@ -1078,6 +1081,58 @@ mod tests {
             VALUE = obj.value
         "#;
         let modules = vec![("other", "X = 1"), ("reader", reader)];
+        assert_paths_agree_sharded(&modules);
+        assert_failing(&run_lifeguard_analysis(&modules), vec!["reader"]);
+    }
+
+    #[test]
+    fn a_method_shadows_an_inherited_getter_across_libraries() {
+        let child = r#"
+            from base import Base
+
+            class Child(Base):
+                def value(self):
+                    return 2
+        "#;
+        let reader = r#"
+            from child import Child
+
+            obj = Child()
+            VALUE = obj.value
+        "#;
+        let modules = vec![
+            ("base", UNSAFE_PROPERTY_BASE),
+            ("child", child),
+            ("reader", reader),
+        ];
+        assert_paths_agree_sharded(&modules);
+        assert_passing(
+            &run_lifeguard_analysis(&modules),
+            vec!["base", "child", "reader"],
+        );
+    }
+
+    /// A rare false unsafe on both paths: a class attribute does not hide a base's getter, since
+    /// the reduce seeing one would need every class's assignments in the cache.
+    #[test]
+    fn a_class_attribute_does_not_shadow_an_inherited_getter() {
+        let child = r#"
+            from base import Base
+
+            class Child(Base):
+                value = 1
+        "#;
+        let reader = r#"
+            from child import Child
+
+            obj = Child()
+            VALUE = obj.value
+        "#;
+        let modules = vec![
+            ("base", UNSAFE_PROPERTY_BASE),
+            ("child", child),
+            ("reader", reader),
+        ];
         assert_paths_agree_sharded(&modules);
         assert_failing(&run_lifeguard_analysis(&modules), vec!["reader"]);
     }

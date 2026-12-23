@@ -366,6 +366,35 @@ fn alias_definition(name: ModuleName, reexport_targets: &ReExportTargets) -> Opt
         .filter(|definition| *definition != name)
 }
 
+/// The getter reading `attr` along `mro` runs: the first class defining `attr` with a
+/// `def` decides, as whole-program's lookup does. An assignment is not a definition here.
+fn mro_getter(
+    mro: Vec<ModuleName>,
+    attr: &str,
+    class_properties: &AHashMap<ModuleName, AHashSet<String>>,
+    resolver: &SafetyResolver<'_>,
+) -> Option<ModuleName> {
+    for class in mro {
+        if class.as_str().starts_with("builtins.") {
+            continue;
+        }
+        let attribute = class.append_str(attr);
+        if class_properties
+            .get(&class)
+            .is_some_and(|properties| properties.contains(attr))
+        {
+            return Some(attribute);
+        }
+        if resolver
+            .split_at_module(attribute.as_str())
+            .is_some_and(|(module, local)| resolver.own_verdict(&module, local).is_some())
+        {
+            return None;
+        }
+    }
+    None
+}
+
 /// Whether `class` has a constructor verdict, which marks it as a class.
 fn has_constructor_entry(
     class: ModuleName,
@@ -603,26 +632,15 @@ impl LibraryCache {
                 let read_as = resolve_return_class(receiver, &return_classes, reexport_targets)
                     .unwrap_or(receiver);
                 let class_fqn = alias_definition(read_as, reexport_targets).unwrap_or(read_as);
-                // The first class in the MRO with the property; a plain attribute shadowing it
-                // in a subclass is not recorded, so that case stays conservative.
-                let has_property = |class: &ModuleName| {
-                    class_properties
-                        .get(class)
-                        .is_some_and(|properties| properties.contains(attr.as_str()))
-                };
-                let owner = if has_property(&class_fqn) {
-                    Some(class_fqn)
-                } else if ctx.hierarchy.bases.contains_key(&class_fqn) {
+                let mro = if ctx.hierarchy.bases.contains_key(&class_fqn) {
                     c3_linearize(&ctx.hierarchy.bases, &class_fqn)
-                        .into_iter()
-                        .find(|class| has_property(class))
                 } else {
-                    None
+                    vec![class_fqn]
                 };
-                let Some(owner) = owner else {
+                let Some(getter) = mro_getter(mro, attr.as_str(), class_properties, &resolver)
+                else {
                     continue;
                 };
-                let getter = owner.append_str(attr.as_str());
                 let getter_unsafe = resolver
                     .split_at_module(getter.as_str())
                     .and_then(|(module, local)| resolver.own_verdict(&module, local))

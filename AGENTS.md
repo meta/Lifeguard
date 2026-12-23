@@ -184,6 +184,10 @@ Non-obvious calls the analyzer makes deliberately:
 - **Indexing imported objects**: SAFE (most don't override `__getitem__` unsafely)
 - **Recursive calls**: UNSAFE (cannot determine termination)
 - **Unresolved calls**: SAFE (most are builtins)
+- **Class attribute shadowing an inherited property**: UNSAFE — `obj.value` still checks the
+  base's getter when a subclass assigns `value = 1`, a rare false unsafe. Detecting it would
+  put every class's assigned names in each library cache, which costs a lot of cache size; a
+  method of the same name does shadow, since the reduce sees it through function verdicts
 - **`exec()`**: module UNSAFE and added to `load_imports_eagerly` (differs from the
   original analyzer), also when reached through an alias, `builtins.exec` or
   `getattr(builtins, "exec")`
