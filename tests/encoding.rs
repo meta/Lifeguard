@@ -90,6 +90,25 @@ mod tests {
     }
 
     #[test]
+    fn test_encoding_cookies_outside_the_header_are_ignored() {
+        for source in [
+            "x = 'café'  # coding: utf-16\n",
+            "x = 'café'\n# coding: utf-16\n",
+            "# first comment\n# second comment\n# coding: utf-16\nx = 'café'\n",
+        ] {
+            check_string(source.as_bytes(), "café");
+        }
+    }
+
+    #[test]
+    fn test_encoding_cookie_after_blank_first_line_is_used() {
+        let error = parse(b"\n# coding: utf-16\nx = 'hello'\n")
+            .err()
+            .expect("unsupported encoding on the second line should be rejected");
+        assert!(format!("{error:#}").contains("unsupported source encoding `utf-16`"));
+    }
+
+    #[test]
     fn test_utf8_aliases_and_bom() {
         check_string(
             "# coding: utf8\nx = \"caf\u{e9}\"\n".as_bytes(),
