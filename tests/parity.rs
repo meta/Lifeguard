@@ -751,6 +751,29 @@ mod tests {
         assert_paths_agree_sharded(&[("cyc_a", cyc_a), ("cyc_b", cyc_b), ("app", app)]);
     }
 
+    /// Whole-program reads a re-export whose source no module provides (a native
+    /// extension, say) as safe, since there is no body to run.
+    #[test]
+    fn call_through_a_re_export_of_an_absent_module_agrees() {
+        let hop = r#"
+            from _native_ext import leaf, register
+        "#;
+        let app = r#"
+            import hop
+
+            def helper():
+                return hop.leaf()
+
+            hop.leaf()
+            helper()
+
+            @hop.register(1)
+            def registered():
+                pass
+        "#;
+        assert_paths_agree_sharded(&[("hop", hop), ("app", app)]);
+    }
+
     /// A bundled stub and a source-DB `.pyi` are both in the merge, so a call
     /// re-exported from either keeps its verdict rather than reading as bodiless.
     #[test]

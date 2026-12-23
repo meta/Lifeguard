@@ -196,6 +196,8 @@ impl ProjectInfo {
             std::iter::empty(),
             AHashSet::new(),
             NameSearch::Intern,
+            // Every module is in view, so nothing is bodiless for lack of one.
+            &|_, _| false,
             // Never reached, which is why the index handed to promotion above can
             // be empty: `resolve_program` only indexes a name when a module-scope
             // candidate is *confirmed*, and none can be here. Asserted rather than

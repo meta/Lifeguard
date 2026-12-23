@@ -239,24 +239,15 @@ impl<'a> SafetyResolver<'a> {
     }
 
     /// Where `module`.`local` is defined: the end of its re-export chain, or the
-    /// name itself. Bounded, since a malformed cache could describe a cycle.
+    /// name itself.
     fn reexport_definition<'n>(&self, module: ModuleName, local: &'n str) -> (ModuleName, &'n str)
     where
         'a: 'n,
     {
-        const MAX_REEXPORT_HOPS: usize = 8;
-        let Some(targets) = self.reexport_targets else {
-            return (module, local);
-        };
-        let targets: &AHashMap<(ModuleName, &'n str), (ModuleName, &'n str)> = targets;
-        let mut current = (module, local);
-        for _ in 0..MAX_REEXPORT_HOPS {
-            match targets.get(&current) {
-                Some(&next) => current = next,
-                None => break,
-            }
+        match self.reexport_targets {
+            Some(targets) => reexport_definition(targets, module, local),
+            None => (module, local),
         }
-        current
     }
 
     /// What `local` = `Class.method` (or `Outer.Inner.method`) inherits; see
@@ -608,6 +599,41 @@ impl Inherited {
     fn is_safe(self) -> bool {
         matches!(self, Inherited::Defined(verdict) if verdict.is_safe())
     }
+}
+
+/// The end of `module`.`local`'s re-export chain, or the name itself. Stops at a
+/// cycle, which a malformed cache could describe.
+pub(crate) fn reexport_definition<'t: 'n, 'n>(
+    targets: &ReExportTargets<'t>,
+    module: ModuleName,
+    local: &'n str,
+) -> (ModuleName, &'n str) {
+    let targets: &AHashMap<(ModuleName, &'n str), (ModuleName, &'n str)> = targets;
+    let Some(&first) = targets.get(&(module, local)) else {
+        return (module, local);
+    };
+    let mut current = first;
+    let mut seen = AHashSet::from_iter([(module, local)]);
+    while seen.insert(current)
+        && let Some(&next) = targets.get(&current)
+    {
+        current = next;
+    }
+    current
+}
+
+/// Whether `module`.`local` re-exports a name from a module none of `modules`
+/// is: a native extension, say, which whole-program finds no body to run in.
+pub(crate) fn re_exports_bodiless(
+    targets: &ReExportTargets<'_>,
+    modules: &AHashSet<ModuleName>,
+    module: ModuleName,
+    local: &str,
+) -> bool {
+    let (defining, defined) = reexport_definition(targets, module, local);
+    defining != module
+        && !modules.contains(&defining)
+        && !modules.contains(&defining.append_str(defined))
 }
 
 fn split_at_module_in<'n>(

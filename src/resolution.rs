@@ -259,6 +259,7 @@ pub(crate) fn resolve_program<'a>(
     forwarded: impl Iterator<Item = (ModuleName, &'a [ForwardedParam])>,
     mut needed_unqualified: AHashSet<String>,
     search: NameSearch,
+    bodiless: &Bodiless,
     mut module_scope_error: impl FnMut(ModuleName, String, TextRange),
 ) -> ResolutionOutcome {
     // Before the candidates: a confirmed forwarding is what makes an
@@ -275,13 +276,22 @@ pub(crate) fn resolve_program<'a>(
             module_scope_error(module, metadata, range);
         },
     );
-    let (promoted, globally_safe) =
-        promote_fixpoint(module_names, function_safety, needed_unqualified, search);
+    let (promoted, globally_safe) = promote_fixpoint(
+        module_names,
+        function_safety,
+        needed_unqualified,
+        search,
+        bodiless,
+    );
     ResolutionOutcome {
         promoted,
         globally_safe,
     }
 }
+
+/// Whether `module`.`local` names something with no body to run, though it has
+/// no verdict of its own: the reduce's re-exports of a module no library provides.
+pub(crate) type Bodiless<'a> = dyn Fn(ModuleName, &str) -> bool + Sync + 'a;
 
 /// Get a function's safety info from the nested module -> name map.
 pub(crate) fn get_function_safety<'a>(
@@ -757,6 +767,7 @@ enum LinkedCallee {
 fn link_candidates(
     candidates: &mut [PromotionCandidate],
     function_safety: &AHashMap<ModuleName, AHashMap<String, FunctionSafetyInfo>>,
+    bodiless: &Bodiless,
 ) -> Vec<Option<(FunctionSafety, Vec<LinkedCallee>)>> {
     let split: Vec<Vec<ResolvedCallee>> = candidates
         .iter_mut()
@@ -783,6 +794,9 @@ fn link_candidates(
                             base.insert(
                                 get_function_safety(function_safety, &module, local)
                                     .map(|info| info.verdict)
+                                    .or_else(|| {
+                                        bodiless(module, local).then_some(FunctionSafety::Safe)
+                                    })
                                     .and_then(maybe_non_blocking_verdict)?,
                             );
                         }
@@ -818,6 +832,7 @@ fn promote_fixpoint(
     function_safety: &mut AHashMap<ModuleName, AHashMap<String, FunctionSafetyInfo>>,
     mut needed_unqualified: AHashSet<String>,
     search: NameSearch,
+    bodiless: &Bodiless,
 ) -> (Vec<(ModuleName, String)>, AHashSet<String>) {
     // The promotion guard is stable: promotion only removes
     // `UnsafeMissingDep`. Precompute candidates and split their callees once.
@@ -903,7 +918,7 @@ fn promote_fixpoint(
     // NOTE: Every round rescans every live candidate rather than only those the
     // previous round could have unblocked. Linked, a scan is a few array reads per
     // callee; a worklist would also need a name -> waiters index for unqualified callees.
-    let linked = link_candidates(&mut candidates, function_safety);
+    let linked = link_candidates(&mut candidates, function_safety, bodiless);
     let mut live: Vec<(u32, &(FunctionSafety, Vec<LinkedCallee>))> = linked
         .iter()
         .enumerate()
@@ -1020,6 +1035,7 @@ mod tests {
             std::iter::empty(),
             AHashSet::new(),
             NameSearch::ProbeStr,
+            &|_, _| false,
             |module, metadata, _range| errors.push((module, metadata)),
         );
 
@@ -1123,6 +1139,7 @@ mod tests {
                 std::iter::empty(),
                 AHashSet::new(),
                 NameSearch::ProbeStr,
+                &|_, _| false,
                 |_, _, _| {},
             );
             function_safety[&caller]["helper"].clone()

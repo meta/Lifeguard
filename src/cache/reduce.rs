@@ -70,6 +70,8 @@ use crate::safety_resolver::DecoratorVerdictMap;
 use crate::safety_resolver::InheritedVerdictMap;
 use crate::safety_resolver::ReExportTargets;
 use crate::safety_resolver::SafetyResolver;
+use crate::safety_resolver::re_exports_bodiless;
+use crate::safety_resolver::reexport_definition;
 use crate::traits::ModuleNameExt;
 
 /// One or more libraries merged into a single module universe, with the bundled
@@ -278,26 +280,21 @@ fn resolve_and_add_import_edge(
 }
 
 /// Where `name` is defined: the end of its re-export chain, or `name` itself.
-/// Stops at a cycle, which a malformed cache could describe.
 fn resolve_reexported_name(
     name: ModuleName,
     module_names: &AHashSet<ModuleName>,
     reexport_targets: &ReExportTargets<'_>,
 ) -> ModuleName {
-    let mut current = name;
-    let mut seen = AHashSet::new();
-    while seen.insert(current) {
-        let Some((module, local)) =
-            enclosing_module(current.as_str(), |m| module_names.contains(m))
-        else {
-            break;
-        };
-        let Some((target, attr)) = reexport_targets.get(&(module, local)) else {
-            break;
-        };
-        current = target.append_str(attr);
+    let Some((module, local)) = enclosing_module(name.as_str(), |m| module_names.contains(m))
+    else {
+        return name;
+    };
+    match reexport_definition(reexport_targets, module, local) {
+        (defining, defined) if (defining, defined) != (module, local) => {
+            defining.append_str(defined)
+        }
+        _ => name,
     }
-    current
 }
 
 /// The merged facts a resolver is built from, threaded together so the two
@@ -1036,6 +1033,7 @@ impl LibraryCache {
                 .map(|module| (module.name, module.forwarded_params.as_slice())),
             needed_unqualified,
             NameSearch::ProbeStr,
+            &|module, local| re_exports_bodiless(&reexport_targets, &module_names, module, local),
             |module_name, metadata, range| {
                 module_errors
                     .entry(module_name)
