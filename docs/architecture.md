@@ -88,6 +88,13 @@ drift, `compare-paths`
 (`commands/compare_paths.rs`) runs both against one source DB in a single process and fails
 when they disagree on more modules than `--max-divergent-modules` allows.
 
+The reduce reads a re-export whose definition has no verdict as running no body, as
+whole-program does, with two refinements. A definition in a bundled stub keeps its error:
+those stubs join the merge for their import graph only and carry no verdicts. A re-export of
+a module no library provides (a native extension) also reads as bodiless when promotion
+clears a function that calls it. `compare-paths` maps the whole source DB as one library, so
+only the sharded fixtures in `tests/parity.rs` exercise these boundaries.
+
 #### `__main__` guards, and where the two paths do not yet meet
 
 An `if __name__ == "__main__"` body runs in exactly one module of a binary. The map cannot
