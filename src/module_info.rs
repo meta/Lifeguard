@@ -708,7 +708,8 @@ impl<'a> CombinedDefinitionClassBuilder<'a> {
                         }
                     }
                 }
-                Stmt::AnnAssign(x) => {
+                // A bare annotation binds nothing in the class body.
+                Stmt::AnnAssign(x) if x.value.is_some() => {
                     if let Expr::Name(n) = &*x.target {
                         class.fields.push(Field {
                             kind: FieldKind::ClassVar,

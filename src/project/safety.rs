@@ -14,7 +14,6 @@ use pyrefly_python::module_name::ModuleName;
 use rayon::prelude::*;
 
 use crate::analyzer::AnalyzedModule;
-use crate::class::FieldKind;
 use crate::effects::EffectKind;
 use crate::errors::ErrorKind;
 use crate::errors::SafetyError;
@@ -32,6 +31,7 @@ use crate::module_safety::SafetyResult;
 use crate::module_safety::SubclassCandidate;
 use crate::project::calls::Call;
 use crate::project::calls::CallStack;
+use crate::project::dispatch::ClassAttr;
 use crate::project::info::ProjectInfo;
 use crate::project::info::resolve_enclosing_module;
 use crate::project::mutations::CollectForwarding;
@@ -298,23 +298,31 @@ impl ProjectInfo {
                 };
                 self.check_call_safety(&mut call, state, true)?;
             } else if eff.kind == EffectKind::ImportedTypeAttr {
-                // Check if this is a property access
+                // A property getter runs, found through the MRO as Python finds it.
                 if let Some((typ, attr)) = eff.name.split_attr() {
-                    if let Some(field) = self
-                        .classes
-                        .lookup(&typ)
-                        .and_then(|cls| cls.get_field(&attr))
-                    {
-                        if field.kind == FieldKind::Property {
+                    match self.resolve_class_attr(typ, &attr) {
+                        ClassAttr::Getter(getter) => {
                             let mut call = Call {
                                 caller_module: mod_name,
                                 effect: eff,
-                                func: eff.name,
+                                func: getter,
                                 stack: CallStack::new(*scope),
                                 is_module_scope: true,
                             };
                             self.check_call_safety(&mut call, state, true)?;
                         }
+                        // The getter may be on a base in another library: the reduce decides.
+                        ClassAttr::Unseen if mode == ExecutionMode::Incremental => {
+                            state.add_property_candidate_to_module(
+                                mod_name,
+                                PropertyCandidate {
+                                    attribute: eff.name,
+                                    range: eff.range,
+                                    from_main_guard: eff.from_main_guard,
+                                },
+                            );
+                        }
+                        _ => {}
                     }
                 }
             } else if eff.kind == EffectKind::UnconfirmedTypeAttr {

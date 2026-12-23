@@ -831,4 +831,19 @@ def f():
 "#;
         check_all(vec![("deco", deco), ("__main__", main)]);
     }
+
+    /// numpy's array attributes are C descriptors; the stub's base class declares their
+    /// getters pure, so reading one through an array's MRO stays safe.
+    #[test]
+    fn an_inherited_numpy_array_property_is_safe() {
+        check(
+            r#"
+import numpy as np
+
+LOOKUP = np.array([[0, 1], [1, 0]])
+LOOKUP.flags.writeable = False
+DIMS = LOOKUP.ndim
+"#,
+        );
+    }
 }

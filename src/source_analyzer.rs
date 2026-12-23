@@ -1395,12 +1395,14 @@ impl<'a> SourceAnalyzer<'a> {
             if let Some(cls) = self.info.classes.lookup(typ) {
                 // We have an attribute call on an instance of a class in this module, so we can
                 // retrieve the class fields and check if `attr` is a property.
-                if let Some(field) = cls.get_field(&attr.id) {
-                    if matches!(field.kind, FieldKind::Property) {
-                        let fname = res.qualify_name(&cls.name.append(&attr.id));
-                        let eff = Effect::new(EffectKind::MethodCall, fname, obj.range());
-                        self.add_effect(eff, output);
-                    }
+                let kind = match cls.binding(&attr.id) {
+                    Some(property) => property.then_some(EffectKind::MethodCall),
+                    // A base's property may be what runs: the project resolves the MRO.
+                    None => (!cls.bases.is_empty()).then_some(EffectKind::ImportedTypeAttr),
+                };
+                if let Some(kind) = kind {
+                    let eff = Effect::new(kind, typ.append(&attr.id), obj.range());
+                    self.add_effect(eff, output);
                 }
             } else if self.info.exports.is_class(typ) {
                 // The class is defined in another module, so property detection is deferred

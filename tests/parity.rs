@@ -877,6 +877,211 @@ mod tests {
         ]);
     }
 
+    const UNSAFE_PROPERTY_BASE: &str = r#"
+        class Base(set):
+            mapping = {}
+
+            def update_mapping(self):
+                self.mapping = dict([(f.name, f) for f in iter(self)])
+
+            @property
+            def value(self):
+                self.update_mapping()
+                return 1
+    "#;
+
+    /// An unsafe getter on a base class, read through a subclass's instance, runs on
+    /// both paths, whichever module or shard defines the base.
+    #[test]
+    fn an_inherited_property_getter_runs_across_a_shard_boundary() {
+        let features = r#"
+            from base import Base
+
+            class Features(Base):
+                pass
+        "#;
+        let fix_features = r#"
+            from features import Features
+
+            class FixFeatures:
+                features = Features()
+                VALUE = features.value
+        "#;
+        let modules = vec![
+            ("base", UNSAFE_PROPERTY_BASE),
+            ("features", features),
+            ("fix_features", fix_features),
+        ];
+        assert_paths_agree_sharded(&modules);
+        assert_failing(&run_lifeguard_analysis(&modules), vec!["fix_features"]);
+    }
+
+    /// The same inherited getter, with the base and the read in one module.
+    #[test]
+    fn an_inherited_property_getter_runs_in_its_own_module() {
+        let features = format!(
+            "{UNSAFE_PROPERTY_BASE}{}",
+            r#"
+        class Features(Base):
+            pass
+
+        features = Features()
+        VALUE = features.value
+    "#
+        );
+        let modules = vec![("features", features.as_str())];
+        assert_paths_agree_sharded(&modules);
+        assert_failing(&run_lifeguard_analysis(&modules), vec!["features"]);
+    }
+
+    /// A subclass attribute of the same name shadows the base's property, so no getter runs;
+    /// and an inherited getter that touches nothing shared stays safe.
+    #[test]
+    fn a_shadowed_or_safe_inherited_property_stays_safe() {
+        let base = r#"
+            class Base(set):
+                mapping = {}
+
+                def update_mapping(self):
+                    self.mapping = dict([(f.name, f) for f in iter(self)])
+
+                @property
+                def PATTERN(self):
+                    self.update_mapping()
+                    return 1
+
+                @property
+                def value(self):
+                    return 1
+        "#;
+        let reader = r#"
+            from base import Base
+
+            class Shadow(Base):
+                PATTERN = 2
+
+            class Plain(Base):
+                pass
+
+            PATTERN = Shadow().PATTERN
+            VALUE = Plain().value
+        "#;
+        let modules = vec![("base", base), ("reader", reader)];
+        assert_paths_agree_sharded(&modules);
+        assert_passing(&run_lifeguard_analysis(&modules), vec!["base", "reader"]);
+    }
+
+    /// A helper's reads reach the reduce only through its verdict, so the getter is checked
+    /// when the base is in the helper's own module.
+    #[test]
+    fn an_inherited_getter_read_in_a_helper_runs_when_the_helper_does() {
+        let reader = format!(
+            "{UNSAFE_PROPERTY_BASE}{}",
+            r#"
+        class Child(Base):
+            pass
+
+        def read():
+            obj = Child()
+            return obj.value
+
+        VALUE = read()
+    "#
+        );
+        let modules = vec![("other", "X = 1"), ("reader", reader.as_str())];
+        assert_paths_agree_sharded(&modules);
+        assert_failing(&run_lifeguard_analysis(&modules), vec!["reader"]);
+    }
+
+    #[test]
+    fn a_safe_inherited_getter_or_plain_attribute_read_in_a_helper_stays_safe() {
+        let reader = r#"
+            class Base:
+                limit = 3
+
+                @property
+                def value(self):
+                    return 1
+
+            class Child(Base):
+                pass
+
+            def read():
+                obj = Child()
+                return obj.value + obj.limit
+
+            VALUE = read()
+        "#;
+        let modules = vec![("other", "X = 1"), ("reader", reader)];
+        assert_paths_agree_sharded(&modules);
+        assert_passing(&run_lifeguard_analysis(&modules), vec!["other", "reader"]);
+    }
+
+    #[test]
+    fn an_inherited_getter_runs_through_a_re_exported_class() {
+        let model = r#"
+            from base import Base
+
+            class Child(Base):
+                pass
+        "#;
+        let reader = r#"
+            from facade import Child
+
+            obj = Child()
+            VALUE = obj.value
+        "#;
+        let modules = vec![
+            ("base", UNSAFE_PROPERTY_BASE),
+            ("model", model),
+            ("facade", "from model import Child"),
+            ("reader", reader),
+        ];
+        assert_paths_agree_sharded(&modules);
+        assert_failing(&run_lifeguard_analysis(&modules), vec!["reader"]);
+    }
+
+    /// A bare annotation adds to `__annotations__` but binds nothing, so the base's getter runs.
+    #[test]
+    fn an_annotation_does_not_shadow_an_inherited_getter() {
+        let reader = r#"
+            from base import Base
+
+            class Child(Base):
+                value: int
+
+            obj = Child()
+            VALUE = obj.value
+        "#;
+        let modules = vec![("base", UNSAFE_PROPERTY_BASE), ("reader", reader)];
+        assert_paths_agree_sharded(&modules);
+        assert_failing(&run_lifeguard_analysis(&modules), vec!["reader"]);
+    }
+
+    #[test]
+    fn an_annotation_before_a_getter_does_not_hide_it() {
+        let reader = r#"
+            class Holder(set):
+                mapping = {}
+
+                def update_mapping(self):
+                    self.mapping = dict([(f.name, f) for f in iter(self)])
+
+                value: int
+
+                @property
+                def value(self):
+                    self.update_mapping()
+                    return 1
+
+            obj = Holder()
+            VALUE = obj.value
+        "#;
+        let modules = vec![("other", "X = 1"), ("reader", reader)];
+        assert_paths_agree_sharded(&modules);
+        assert_failing(&run_lifeguard_analysis(&modules), vec!["reader"]);
+    }
+
     /// The other half of the property case: a getter that touches nothing shared
     /// is safe, and reading it must stay safe on both paths. Without this, a
     /// discharge that emitted an error for every recorded access -- rather than

@@ -9,10 +9,12 @@
 
 use pyrefly_python::module_name::ModuleName;
 use rayon::prelude::*;
+use ruff_python_ast::name::Name;
 
 use crate::cache::CONSTRUCTOR_METHODS;
 use crate::cache::ConstructorCallees;
 use crate::cache::constructor_mask_bits;
+use crate::class::Class;
 use crate::class::ClassTable;
 use crate::class::FieldKind;
 use crate::effects::Effect;
@@ -21,6 +23,17 @@ use crate::hasher::AHashMap;
 use crate::mro::c3_linearize;
 use crate::project::info::ProjectInfo;
 use crate::traits::ModuleNameExt;
+
+/// What reading an attribute on an instance of a class runs, found through its class bodies.
+#[derive(Debug, PartialEq)]
+pub(super) enum ClassAttr {
+    /// The first class body in the MRO binding it has a property: this getter runs.
+    Getter(ModuleName),
+    /// The first binding is not a property, or no class body in the MRO binds it.
+    NoGetter,
+    /// The MRO reaches a base this project cannot see before any body binds it.
+    Unseen,
+}
 
 /// What `type.__call__` runs on the metaclass when a `class` statement creates a class.
 pub(crate) const METACLASS_CREATION_METHODS: [&str; 2] = ["__new__", "__init__"];
@@ -188,6 +201,50 @@ impl ProjectInfo {
             return None;
         }
         self.resolve_callable(&target.append(&method))
+    }
+
+    pub(super) fn resolve_class_attr(&self, class: ModuleName, attr: &Name) -> ClassAttr {
+        self.resolve_class_attr_where(class, attr, |_| true)
+    }
+
+    /// The getter reading `attr` on an instance of `class` runs, when every class body the
+    /// lookup reads is in `module`: a library's map then sees the same chain.
+    pub(super) fn module_local_getter(
+        &self,
+        class: ModuleName,
+        attr: &Name,
+        module: &ModuleName,
+    ) -> Option<ModuleName> {
+        match self.resolve_class_attr_where(class, attr, |body| body.module == *module) {
+            ClassAttr::Getter(getter) => Some(getter),
+            ClassAttr::NoGetter | ClassAttr::Unseen => None,
+        }
+    }
+
+    /// What reading `attr` on an instance of `class` finds in C3 order, a body failing
+    /// `visible` counting as unseen. A `builtins` base does not define a user getter.
+    fn resolve_class_attr_where(
+        &self,
+        class: ModuleName,
+        attr: &Name,
+        visible: impl Fn(&Class) -> bool,
+    ) -> ClassAttr {
+        let class = self.re_exports.get(&class).copied().unwrap_or(class);
+        let own = [class];
+        for &class in self.mro(&class).unwrap_or(&own) {
+            if class.as_str().starts_with("builtins.") {
+                continue;
+            }
+            let Some(body) = self.classes.lookup(&class).filter(|body| visible(body)) else {
+                return ClassAttr::Unseen;
+            };
+            match body.binding(attr) {
+                Some(true) => return ClassAttr::Getter(class.append(attr)),
+                Some(false) => return ClassAttr::NoGetter,
+                None => {}
+            }
+        }
+        ClassAttr::NoGetter
     }
 
     /// The nearest ancestor's definition of `method`, skipping `class`'s own.

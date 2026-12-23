@@ -54,6 +54,7 @@ use crate::imports::resolve_to_known_module;
 use crate::module_safety::FunctionSafety;
 use crate::module_safety::FunctionSafetyInfo;
 use crate::mro::ClassHierarchy;
+use crate::mro::c3_linearize;
 use crate::mro::for_each_nearest;
 use crate::names::enclosing_module;
 use crate::project::METACLASS_CREATION_METHODS;
@@ -599,26 +600,38 @@ impl LibraryCache {
                 let Some((receiver, attr)) = candidate.attribute.split_attr() else {
                     continue;
                 };
-                let class_fqn =
-                    match resolve_return_class(receiver, &return_classes, reexport_targets) {
-                        Some(class) => class,
-                        None => receiver,
-                    };
-                if !class_properties
-                    .get(&class_fqn)
-                    .is_some_and(|properties| properties.contains(attr.as_str()))
-                {
+                let read_as = resolve_return_class(receiver, &return_classes, reexport_targets)
+                    .unwrap_or(receiver);
+                let class_fqn = alias_definition(read_as, reexport_targets).unwrap_or(read_as);
+                // The first class in the MRO with the property; a plain attribute shadowing it
+                // in a subclass is not recorded, so that case stays conservative.
+                let has_property = |class: &ModuleName| {
+                    class_properties
+                        .get(class)
+                        .is_some_and(|properties| properties.contains(attr.as_str()))
+                };
+                let owner = if has_property(&class_fqn) {
+                    Some(class_fqn)
+                } else if ctx.hierarchy.bases.contains_key(&class_fqn) {
+                    c3_linearize(&ctx.hierarchy.bases, &class_fqn)
+                        .into_iter()
+                        .find(|class| has_property(class))
+                } else {
+                    None
+                };
+                let Some(owner) = owner else {
                     continue;
-                }
-                let attribute = class_fqn.append_str(attr.as_str());
+                };
+                let getter = owner.append_str(attr.as_str());
                 let getter_unsafe = resolver
-                    .split_at_module(attribute.as_str())
+                    .split_at_module(getter.as_str())
                     .and_then(|(module, local)| resolver.own_verdict(&module, local))
                     .is_some_and(|verdict| !verdict.is_safe());
                 if getter_unsafe {
+                    // Named as read, as whole-program names it.
                     safety.errors.push(SafetyError::new(
                         ErrorKind::UnsafeMethodCall,
-                        attribute.as_str().to_owned(),
+                        format!("{}.{attr}", read_as.as_str()),
                         candidate.range,
                     ));
                 }

@@ -15,7 +15,6 @@ use crate::traits::ModuleNameExt;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FieldKind {
-    InstanceVar,
     ClassVar,
     InstanceMethod,
     ClassMethod,
@@ -59,6 +58,13 @@ impl Class {
 
     pub fn get_field(&self, name: &Name) -> Option<&Field> {
         self.fields.iter().find(|f| f.name == *name)
+    }
+
+    /// Whether this body binds `name`, and if so whether any binding is a property.
+    pub fn binding(&self, name: &Name) -> Option<bool> {
+        let mut fields = self.fields.iter().filter(|f| f.name == *name).peekable();
+        fields.peek()?;
+        Some(fields.any(|f| f.kind == FieldKind::Property))
     }
 }
 

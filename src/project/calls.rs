@@ -23,6 +23,7 @@ use crate::module_safety::FunctionSafety;
 use crate::project::info::ProjectInfo;
 use crate::project::state::GlobalAnalysisState;
 use crate::project::types::ExecutionMode;
+use crate::traits::ModuleNameExt;
 
 #[derive(Debug)]
 pub(super) struct Call<'a> {
@@ -344,7 +345,7 @@ impl ProjectInfo {
                     // function unsafe
                     state.mark_unsafe(&func);
                     ret = false;
-                } else if eff.kind.is_runnable() {
+                } else if let Some(callee) = self.body_callee(eff, call_module) {
                     // If we pass an imported variable to a function that mutates it
                     // (directly or transitively), mark the current function as unsafe.
                     if self.call_mutates_imported_arg(eff) {
@@ -365,12 +366,12 @@ impl ProjectInfo {
                             }
                         }
                     }
-                    if call.stack.contains(&eff.name) {
+                    if call.stack.contains(&callee) {
                         // We have a recursive function call; mark it unsafe
                         state.mark_unsafe(&func);
                         ret = false;
                     } else {
-                        call.stack.push(eff.name);
+                        call.stack.push(callee);
                         let child_caller_module = if !call.is_module_scope {
                             // When precomputing function safety, the child module is the immediate
                             // caller, so that we can inherit the "unsafe if imported" status
@@ -385,7 +386,7 @@ impl ProjectInfo {
                         let mut child_call = Call {
                             caller_module: child_caller_module,
                             effect: eff,
-                            func: eff.name,
+                            func: callee,
                             stack: std::mem::take(&mut call.stack),
                             is_module_scope: call.is_module_scope,
                         };
@@ -441,6 +442,19 @@ impl ProjectInfo {
             state.mark_safe(&func);
         }
         Ok(ret)
+    }
+
+    /// What `eff` in a function body runs: the call itself, or a getter a read reaches.
+    /// Only a module-local getter is checked, since the reduce never sees a body's reads.
+    fn body_callee(&self, eff: &Effect, module: &ModuleName) -> Option<ModuleName> {
+        if eff.kind.is_runnable() {
+            return Some(eff.name);
+        }
+        if eff.kind != EffectKind::ImportedTypeAttr {
+            return None;
+        }
+        let (class, attr) = eff.name.split_attr()?;
+        self.module_local_getter(class, &attr, module)
     }
 
     fn is_parameterized_decorator_call(&self, call: &Call) -> bool {
