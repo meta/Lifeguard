@@ -13,8 +13,8 @@ build = "build.rs"
 anyhow = "1.0.105"
 starlark_map = "0.14.2"
 tar = "0.4.47"
-zstd = "0.14.5"
+zstd = "0.14.6"
 
 [build-dependencies]
 tar = "0.4.47"
-zstd = { version = "0.14.5", features = ["experimental", "zstdmt"] }
+zstd = { version = "0.14.6", features = ["experimental", "zstdmt"] }
