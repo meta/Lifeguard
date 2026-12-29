@@ -13,13 +13,12 @@ mod tests {
     use clap::Parser;
     use lifeguard::commands::analyze;
     use lifeguard::commands::analyze::AnalyzeArgs;
-    use lifeguard::commands::analyze_binary;
-    use lifeguard::commands::analyze_binary::AnalyzeBinaryArgs;
-    use lifeguard::commands::analyze_library;
-    use lifeguard::commands::analyze_library::AnalyzeLibraryArgs;
     use lifeguard::runner::check_main_module;
     use lifeguard::source_map::ModuleName;
     use lifeguard::test_lib::populate_temp_dir;
+    use lifeguard::test_lib::run_analyze_binary_cli;
+    use lifeguard::test_lib::run_analyze_library_cli;
+    use lifeguard::test_lib::write_source_db;
     use serde_json::Value;
 
     const APP: &str =
@@ -31,19 +30,9 @@ mod tests {
     fn an_unknown_main_module_prunes_every_guard_like_the_empty_sentinel() {
         let tmp = populate_temp_dir(&[("app.py", APP)]);
         let dir = tmp.path();
-        let db = dir.join("db.json");
-        fs::write(
-            &db,
-            serde_json::json!({ "app.py": dir.join("app.py") }).to_string(),
-        )
-        .unwrap();
+        let db = write_source_db(dir, "db.json", &["app.py"]);
         let cache = dir.join("app.bin");
-        analyze_library::run(
-            AnalyzeLibraryArgs::try_parse_from(["analyze-library", path(&db), path(&cache)])
-                .unwrap(),
-        )
-        .unwrap();
-        fs::write(dir.join("manifest.txt"), path(&cache)).unwrap();
+        run_analyze_library_cli(&db, &cache);
 
         for run in [whole_program, incremental] {
             assert!(
@@ -87,22 +76,11 @@ mod tests {
     }
 
     fn incremental(dir: &Path, main_module: &str) -> Value {
-        let output = dir.join("incremental.json");
-        let manifest = dir.join("manifest.txt");
-        analyze_binary::run(
-            AnalyzeBinaryArgs::try_parse_from([
-                "analyze-binary",
-                path(&output),
-                "--cache-manifest",
-                path(&manifest),
-                "--sorted-output",
-                "--main-module",
-                main_module,
-            ])
-            .unwrap(),
+        run_analyze_binary_cli(
+            dir,
+            &[&dir.join("app.bin")],
+            &["--main-module", main_module],
         )
-        .unwrap();
-        read_json(&output)
     }
 
     fn lazy_eligible(output: &Value, module: &str) -> bool {

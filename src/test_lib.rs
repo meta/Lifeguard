@@ -9,6 +9,7 @@ use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::fs;
 use std::num::NonZeroUsize;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -18,6 +19,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use clap::Parser;
 use pyrefly_python::module::Module;
 use pyrefly_python::module_name::ModuleName;
 use rayon::prelude::*;
@@ -30,6 +32,10 @@ use crate::cache::CachedSafety;
 use crate::cache::LibraryCache;
 use crate::cache::MergedClassFacts;
 use crate::cache::ReduceWorkspace;
+use crate::commands::analyze_binary;
+use crate::commands::analyze_binary::AnalyzeBinaryArgs;
+use crate::commands::analyze_library;
+use crate::commands::analyze_library::AnalyzeLibraryArgs;
 use crate::config::AnalysisConfig;
 use crate::effects::Effect;
 use crate::errors::SafetyError;
@@ -1730,6 +1736,72 @@ pub fn populate_temp_dir(files: &[(&str, &str)]) -> TempDir {
         fs::write(&path, contents).expect("write file");
     }
     tmp
+}
+
+/// Write a flat source DB named `name` in `dir`, mapping each of `files` (relative to
+/// `dir`) to its path, and return the DB's path.
+pub fn write_source_db(dir: &Path, name: &str, files: &[&str]) -> PathBuf {
+    let entries: Vec<(&str, &str)> = files.iter().map(|file| (*file, *file)).collect();
+    write_source_db_entries(dir, name, &entries)
+}
+
+/// Like [`write_source_db`], but each entry maps a module path to a different file under
+/// `dir`.
+pub fn write_source_db_entries(dir: &Path, name: &str, entries: &[(&str, &str)]) -> PathBuf {
+    let entries: serde_json::Map<String, serde_json::Value> = entries
+        .iter()
+        .map(|(key, file)| ((*key).to_owned(), path_str(&dir.join(file)).into()))
+        .collect();
+    let db = dir.join(name);
+    fs::write(&db, serde_json::Value::Object(entries).to_string()).expect("write source db");
+    db
+}
+
+/// Run the `analyze-library` command on `db`, writing its cache to `cache`.
+pub fn run_analyze_library_cli(db: &Path, cache: &Path) {
+    let args =
+        AnalyzeLibraryArgs::try_parse_from(["analyze-library", path_str(db), path_str(cache)])
+            .expect("analyze-library arguments");
+    analyze_library::run(args).expect("analyze-library");
+}
+
+/// Run the `analyze-binary` command over `caches` (through a manifest written in
+/// `dir`) with sorted output plus `extra_args`, and return its output JSON.
+pub fn run_analyze_binary_cli(
+    dir: &Path,
+    caches: &[&Path],
+    extra_args: &[&str],
+) -> serde_json::Value {
+    analyze_binary::run(analyze_binary_cli_args(dir, caches, extra_args)).expect("analyze-binary");
+    let output = fs::read_to_string(dir.join("output.json")).expect("read output");
+    serde_json::from_str(&output).expect("output JSON")
+}
+
+/// The arguments [`run_analyze_binary_cli`] runs with, for a test that expects the
+/// command to fail.
+pub fn analyze_binary_cli_args(
+    dir: &Path,
+    caches: &[&Path],
+    extra_args: &[&str],
+) -> AnalyzeBinaryArgs {
+    let manifest = dir.join("manifest.txt");
+    let lines: Vec<&str> = caches.iter().map(|cache| path_str(cache)).collect();
+    fs::write(&manifest, lines.join("\n")).expect("write cache manifest");
+    let output = dir.join("output.json");
+    let args = [
+        "analyze-binary",
+        path_str(&output),
+        "--cache-manifest",
+        path_str(&manifest),
+        "--sorted-output",
+    ]
+    .into_iter()
+    .chain(extra_args.iter().copied());
+    AnalyzeBinaryArgs::try_parse_from(args).expect("analyze-binary arguments")
+}
+
+fn path_str(path: &Path) -> &str {
+    path.to_str().expect("UTF-8 path")
 }
 
 /// Wrap an already merged cache and the graph-only stubs injected into it,
