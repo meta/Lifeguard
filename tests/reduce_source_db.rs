@@ -105,6 +105,111 @@ mod tests {
         }
     }
 
+    /// A binary's reduce analyzes its companion library and reads every other dep's cache.
+    /// A module both define must reduce as their two caches do, in either order.
+    #[test]
+    fn a_module_in_the_companion_and_a_dep_reduces_like_their_caches() {
+        let tmp = populate_temp_dir(&[
+            ("reg.py", "registry = []\n"),
+            (
+                "loud/pkg.py",
+                "from reg import registry\nclass Loud(type):\n    def __init__(cls, *args):\n        registry.append(cls)\nclass Base(metaclass=Loud):\n    def __init__(self):\n        pass\n",
+            ),
+            (
+                "quiet/pkg.py",
+                "class Quiet(type):\n    def __init__(cls, *args):\n        pass\nclass Base(metaclass=Quiet):\n    def __init__(self):\n        pass\n",
+            ),
+            ("main.py", "from pkg import Base\nBase()\n"),
+        ]);
+        let dir = tmp.path();
+        let reg_db = write_source_db(dir, "reg_db.json", &["reg.py"]);
+        let loud_db = write_source_db_entries(dir, "loud_db.json", &[("pkg.py", "loud/pkg.py")]);
+        let quiet_db = write_source_db_entries(dir, "quiet_db.json", &[("pkg.py", "quiet/pkg.py")]);
+        let main_db = write_source_db(dir, "main_db.json", &["main.py"]);
+        let reg = analyze_library(dir, &reg_db, "reg.bin");
+        let loud = analyze_library(dir, &loud_db, "loud.bin");
+        let quiet = analyze_library(dir, &quiet_db, "quiet.bin");
+        let main = analyze_library(dir, &main_db, "main.bin");
+
+        let from_caches = analyze_binary(dir, &[&reg, &loud, &quiet, &main], &[]);
+        assert!(
+            !from_caches["LAZY_ELIGIBLE"]
+                .as_object()
+                .unwrap()
+                .contains_key("main"),
+            "either `pkg` may be the one loaded, so `Base()` may run the registering metaclass"
+        );
+        for (label, caches, source_dbs) in [
+            ("caches reversed", vec![&main, &quiet, &loud, &reg], vec![]),
+            (
+                "quiet companion",
+                vec![&reg, &loud],
+                vec![&main_db, &quiet_db],
+            ),
+            (
+                "loud companion",
+                vec![&quiet, &reg],
+                vec![&main_db, &loud_db],
+            ),
+        ] {
+            let caches: Vec<&Path> = caches.into_iter().map(PathBuf::as_path).collect();
+            let source_dbs: Vec<&Path> = source_dbs.into_iter().map(PathBuf::as_path).collect();
+            assert_eq!(
+                analyze_binary(dir, &caches, &source_dbs),
+                from_caches,
+                "{label}"
+            );
+        }
+    }
+
+    /// The reduce merges a source DB after every cache; another library defining the same
+    /// module differently must not make the verdict depend on that slot.
+    #[test]
+    fn a_source_db_redefining_a_cached_module_reduces_like_its_cache_in_any_slot() {
+        let tmp = populate_temp_dir(&[
+            ("config.py", "settings = object()\n"),
+            (
+                "other/pkg.py",
+                "def configure(a, b):\n    b.enabled = True\n",
+            ),
+            (
+                "own/pkg.py",
+                "def configure(b, a=None):\n    b.enabled = True\n",
+            ),
+            (
+                "main.py",
+                "from pkg import configure\nfrom config import settings\nconfigure(settings, 0)\n",
+            ),
+        ]);
+        let dir = tmp.path();
+        let app_db = write_source_db(dir, "app_db.json", &["config.py", "main.py"]);
+        let other_db = write_source_db_entries(dir, "other_db.json", &[("pkg.py", "other/pkg.py")]);
+        let own_db = write_source_db_entries(dir, "own_db.json", &[("pkg.py", "own/pkg.py")]);
+        let app = analyze_library(dir, &app_db, "app.bin");
+        let other = analyze_library(dir, &other_db, "other.bin");
+        let own = analyze_library(dir, &own_db, "own.bin");
+
+        let from_source_db = analyze_binary(dir, &[&app, &other], &[&own_db]);
+        assert!(
+            !from_source_db["LAZY_ELIGIBLE"]
+                .as_object()
+                .unwrap()
+                .contains_key("main"),
+            "the own `pkg` mutates the first argument, the imported `settings`"
+        );
+        for caches in [
+            [&own, &app, &other],
+            [&app, &own, &other],
+            [&app, &other, &own],
+        ] {
+            assert_eq!(
+                analyze_binary(dir, &caches.map(PathBuf::as_path), &[]),
+                from_source_db,
+                "caches {caches:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_failing_source_db_is_named_in_the_error() {
         let tmp = populate_temp_dir(FILES);
