@@ -54,7 +54,6 @@ use crate::imports::resolve_to_known_module;
 use crate::module_safety::FunctionSafety;
 use crate::module_safety::FunctionSafetyInfo;
 use crate::mro::ClassHierarchy;
-use crate::mro::c3_linearize;
 use crate::mro::for_each_nearest;
 use crate::names::enclosing_module;
 use crate::project::METACLASS_CREATION_METHODS;
@@ -366,35 +365,6 @@ fn alias_definition(name: ModuleName, reexport_targets: &ReExportTargets) -> Opt
         .filter(|definition| *definition != name)
 }
 
-/// The getter reading `attr` along `mro` runs: the first class defining `attr` with a
-/// `def` decides, as whole-program's lookup does. An assignment is not a definition here.
-fn mro_getter(
-    mro: Vec<ModuleName>,
-    attr: &str,
-    class_properties: &AHashMap<ModuleName, AHashSet<String>>,
-    resolver: &SafetyResolver<'_>,
-) -> Option<ModuleName> {
-    for class in mro {
-        if class.as_str().starts_with("builtins.") {
-            continue;
-        }
-        let attribute = class.append_str(attr);
-        if class_properties
-            .get(&class)
-            .is_some_and(|properties| properties.contains(attr))
-        {
-            return Some(attribute);
-        }
-        if resolver
-            .split_at_module(attribute.as_str())
-            .is_some_and(|(module, local)| resolver.own_verdict(&module, local).is_some())
-        {
-            return None;
-        }
-    }
-    None
-}
-
 /// Whether `class` has a constructor verdict, which marks it as a class.
 fn has_constructor_entry(
     class: ModuleName,
@@ -632,19 +602,36 @@ impl LibraryCache {
                 let read_as = resolve_return_class(receiver, &return_classes, reexport_targets)
                     .unwrap_or(receiver);
                 let class_fqn = alias_definition(read_as, reexport_targets).unwrap_or(read_as);
-                let mro = if ctx.hierarchy.bases.contains_key(&class_fqn) {
-                    c3_linearize(&ctx.hierarchy.bases, &class_fqn)
-                } else {
-                    vec![class_fqn]
+                let definition = |class: &ModuleName| {
+                    if class.as_str().starts_with("builtins.") {
+                        return None;
+                    }
+                    let field = class.append_str(attr.as_str());
+                    let member = resolver.split_at_module(field.as_str());
+                    let verdict =
+                        member.and_then(|(module, local)| resolver.own_verdict(&module, local));
+                    let is_property = class_properties
+                        .get(class)
+                        .is_some_and(|properties| properties.contains(attr.as_str()));
+                    if !is_property && verdict.is_none() {
+                        return None;
+                    }
+                    let partial = member.is_some_and(|(module, local)| {
+                        ctx.hierarchy.is_partial_member(&module, local)
+                    });
+                    Some((
+                        is_property && verdict.is_some_and(|verdict| !verdict.is_safe()),
+                        partial,
+                    ))
                 };
-                let Some(getter) = mro_getter(mro, attr.as_str(), class_properties, &resolver)
-                else {
-                    continue;
-                };
-                let getter_unsafe = resolver
-                    .split_at_module(getter.as_str())
-                    .and_then(|(module, local)| resolver.own_verdict(&module, local))
-                    .is_some_and(|verdict| !verdict.is_safe());
+                let mut getter_unsafe = false;
+                ctx.hierarchy.for_each_linearization(&class_fqn, |mro| {
+                    if !getter_unsafe {
+                        for_each_nearest(mro, definition, |found| {
+                            getter_unsafe |= found.unwrap_or(false);
+                        });
+                    }
+                });
                 if getter_unsafe {
                     // Named as read, as whole-program names it.
                     safety.errors.push(SafetyError::new(

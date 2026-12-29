@@ -1137,6 +1137,40 @@ mod tests {
         assert_failing(&run_lifeguard_analysis(&modules), vec!["reader"]);
     }
 
+    #[test]
+    fn inherited_property_is_checked_in_each_library_class_variant() {
+        let bases = r#"
+            class Safe:
+                def value(self):
+                    return 1
+
+            class Unsafe(set):
+                mapping = {}
+
+                def update_mapping(self):
+                    self.mapping = dict([(f.name, f) for f in iter(self)])
+
+                @property
+                def value(self):
+                    self.update_mapping()
+                    return 1
+        "#;
+        let shadowed = "from bases import Safe, Unsafe\nclass Child(Safe, Unsafe): pass";
+        let unshadowed = "from bases import Unsafe\nclass Child(Unsafe): pass";
+        let reader = "from model import Child\nobj = Child()\nVALUE = obj.value";
+        let run = run_incremental_analysis_on_groups(
+            &[
+                vec![("bases", bases)],
+                vec![("model", shadowed)],
+                vec![("model", unshadowed)],
+                vec![("reader", reader)],
+            ],
+            CacheDelivery::Serialized,
+            &verbose_test_options(),
+        );
+        assert_failing(run.analysis(), vec!["reader"]);
+    }
+
     /// The other half of the property case: a getter that touches nothing shared
     /// is safe, and reading it must stay safe on both paths. Without this, a
     /// discharge that emitted an error for every recorded access -- rather than
