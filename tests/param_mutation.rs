@@ -1278,6 +1278,65 @@ f(A)  # E: imported-var-argument  # E: unsafe-function-call
     }
 
     #[test]
+    fn test_param_forwarded_through_super_init() {
+        let code = r#"
+from foo import obj
+
+class Base:
+    def __init__(self, x):
+        x.enabled = True
+
+class Child(Base):
+    def __init__(self, x):
+        super().__init__(x)
+
+Child(obj)  # E: imported-var-argument
+"#;
+        check(code);
+    }
+
+    /// `super().m(...)` binds to the base's signature, not the caller's.
+    #[test]
+    fn test_param_forwarded_through_super_method_binds_to_the_base_signature() {
+        let code = r#"
+from foo import obj
+
+class Base:
+    def m(self, unused, target):
+        target.enabled = True
+
+class Child(Base):
+    def m(self, value):
+        super().m(None, value)
+
+    def n(self, value):
+        super().m(value, None)
+
+Child().m(obj)  # E: imported-var-argument
+Child().n(obj)
+"#;
+        check(code);
+    }
+
+    #[test]
+    fn test_imported_arg_passed_to_super_method() {
+        let code = r#"
+from foo import obj
+
+class Base:
+    def m(self, x):
+        x.enabled = True
+
+class Child(Base):
+    def m(self):
+        super().m(obj)
+
+Child().m()  # E: unsafe-method-call
+"#;
+        check(code);
+    }
+
+    #[test]
     fn test_cycle_param_forwarding() {
         // f and g forward to each other in a cycle, g mutates.
         // Fixpoint should terminate and mark both f and g params as mutated.

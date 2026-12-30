@@ -76,6 +76,16 @@ fn lookup_method<'c>(
         let method = if aliased { class.append(&leaf) } else { name };
         return Some((method, &field.kind));
     }
+    lookup_inherited_method(class, &leaf, classes, class_bases)
+}
+
+/// The nearest definition of `leaf` along `class`'s MRO, skipping `class`'s own.
+fn lookup_inherited_method<'c>(
+    class: ModuleName,
+    leaf: &Name,
+    classes: &'c ClassTable,
+    class_bases: &AHashMap<ModuleName, Vec<ModuleName>>,
+) -> Option<(ModuleName, &'c FieldKind)> {
     // c3_linearize allocates, so skip classes without bases as `resolve_inherited` does.
     if !class_bases.contains_key(&class) {
         return None;
@@ -84,8 +94,8 @@ fn lookup_method<'c>(
         .into_iter()
         .skip(1)
         .find_map(|base| {
-            let kind = &classes.lookup(&base)?.get_field(&leaf)?.kind;
-            Some((base.append(&leaf), kind))
+            let kind = &classes.lookup(&base)?.get_field(leaf)?.kind;
+            Some((base.append(leaf), kind))
         })
 }
 
@@ -125,9 +135,14 @@ pub(super) fn iter_callees<'a>(
         .flatten()
         .map(|method| (method, 1));
 
-    let method = (!is_constructor)
-        .then(|| lookup_method(name, classes, class_bases, re_exports))
-        .flatten();
+    let method = match eff.kind {
+        _ if is_constructor => None,
+        // A `super()` call is recorded under the caller's own method; lookup starts above it.
+        EffectKind::SuperMethodCall => name
+            .split_attr()
+            .and_then(|(class, leaf)| lookup_inherited_method(class, &leaf, classes, class_bases)),
+        _ => lookup_method(name, classes, class_bases, re_exports),
+    };
     let name = method.map_or(name, |(method, _)| method);
     let offset_of = |bound| method.and_then(|(_, kind)| receiver_offset(kind, bound));
 
@@ -135,8 +150,7 @@ pub(super) fn iter_callees<'a>(
     // offsets; empty for constructor calls.
     let (offset, extra_offset) = match eff.kind {
         _ if is_constructor => (None, None),
-        // A `super()` call is bound, and its recorded name is the caller's own
-        // method, whose signature an override mirrors.
+        // A `super()` call is bound.
         EffectKind::MethodCall | EffectKind::SuperMethodCall => match offset_of(true) {
             Some(offset) => (Some(offset), None),
             // Unknown kind (e.g. a builtin / third-party class): assume an
