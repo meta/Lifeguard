@@ -258,7 +258,7 @@ pub(crate) fn resolve_program<'a>(
     candidates: impl Iterator<Item = (ModuleName, &'a [MutationCandidate])>,
     forwarded: impl Iterator<Item = (ModuleName, &'a [ForwardedParam])>,
     mut needed_unqualified: AHashSet<String>,
-    search: NameSearch,
+    search: NameSearch<'_>,
     bodiless: &Bodiless,
     mut module_scope_error: impl FnMut(ModuleName, String, TextRange),
 ) -> ResolutionOutcome {
@@ -704,9 +704,9 @@ struct PromotionCandidate {
 
 /// Search for module prefixes by `ModuleName` (interns) or `&str` (does not).
 #[derive(Clone, Copy)]
-pub(crate) enum NameSearch {
+pub(crate) enum NameSearch<'a> {
     Intern,
-    ProbeStr,
+    ProbeStr(&'a AHashMap<&'a str, ModuleName>),
 }
 
 /// Package a callee with the module it is defined in, or alone when it has none.
@@ -831,7 +831,7 @@ fn promote_fixpoint(
     module_names: &AHashSet<ModuleName>,
     function_safety: &mut AHashMap<ModuleName, AHashMap<String, FunctionSafetyInfo>>,
     mut needed_unqualified: AHashSet<String>,
-    search: NameSearch,
+    search: NameSearch<'_>,
     bodiless: &Bodiless,
 ) -> (Vec<(ModuleName, String)>, AHashSet<String>) {
     // The promotion guard is stable: promotion only removes
@@ -846,10 +846,7 @@ fn promote_fixpoint(
                 )
             })
         }
-        NameSearch::ProbeStr => {
-            // Built once for the whole split, not per callee.
-            let module_strs: AHashMap<&str, ModuleName> =
-                module_names.iter().map(|m| (m.as_str(), *m)).collect();
+        NameSearch::ProbeStr(module_strs) => {
             collect_promotion_candidates(module_names, function_safety, |callee| {
                 resolve_callee(
                     callee,
@@ -1028,13 +1025,15 @@ mod tests {
         };
         let mut errors = Vec::new();
 
+        let module_strs: AHashMap<&str, ModuleName> =
+            module_names.iter().map(|m| (m.as_str(), *m)).collect();
         let outcome = resolve_program(
             &module_names,
             &mut function_safety,
             std::iter::once((caller, std::slice::from_ref(&candidate))),
             std::iter::empty(),
             AHashSet::new(),
-            NameSearch::ProbeStr,
+            NameSearch::ProbeStr(&module_strs),
             &|_, _| false,
             |module, metadata, _range| errors.push((module, metadata)),
         );
@@ -1132,13 +1131,15 @@ mod tests {
                 ]
             };
 
+            let module_strs: AHashMap<&str, ModuleName> =
+                module_names.iter().map(|m| (m.as_str(), *m)).collect();
             resolve_program(
                 &module_names,
                 &mut function_safety,
                 modules.into_iter(),
                 std::iter::empty(),
                 AHashSet::new(),
-                NameSearch::ProbeStr,
+                NameSearch::ProbeStr(&module_strs),
                 &|_, _| false,
                 |_, _, _| {},
             );

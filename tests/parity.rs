@@ -2290,4 +2290,30 @@ class Child(Base[int]):
             ("pkg.cli", "def main():\n    pass\n"),
         ]);
     }
+
+    #[test]
+    fn re_export_of_submodule_from_failing_package_agrees() {
+        let pkg = r#"
+            import os
+
+            os.environ['X'] = '1'
+        "#;
+        let app = r#"
+            import mid
+
+            def use():
+                return mid
+        "#;
+        assert_paths_agree_sharded(&[
+            ("pkg", pkg),
+            ("pkg.sub", "VALUE = 1"),
+            ("mid", "from pkg import sub"),
+            ("app", app),
+        ]);
+    }
+
+    #[test]
+    fn package_re_export_of_cross_library_submodule_does_not_shadow_it() {
+        assert_paths_agree_sharded(&[("pkg", "from . import sub"), ("pkg.sub", "VALUE = 1")]);
+    }
 }

@@ -25,7 +25,6 @@ use tracing::debug;
 
 use crate::cache::MergedConstructorCallees;
 use crate::cache::artifact::CONSTRUCTOR_METHODS;
-#[cfg(test)]
 use crate::cache::artifact::CachedExports;
 use crate::cache::artifact::CachedModule;
 #[cfg(test)]
@@ -257,6 +256,23 @@ impl ResolvedCache {
     pub(crate) fn build_import_graph(&self) -> ImportGraph {
         self.cache.to_import_graph()
     }
+}
+
+/// Drop re-exports and assigned aliases whose imported target is itself a module in
+/// the merged program, mirroring `Exports::filter_module_re_exports` across libraries.
+fn filter_module_re_exports(exports: &mut CachedExports, module_strs: &AHashMap<&str, ModuleName>) {
+    let mut target = String::new();
+    let mut targets_module = |re: &CachedReExport| {
+        target.clear();
+        if !re.imported_module.as_str().is_empty() {
+            target.push_str(re.imported_module.as_str());
+            target.push('.');
+        }
+        target.push_str(re.imported_attr.as_str());
+        module_strs.contains_key(target.as_str())
+    };
+    exports.re_exports.retain(|re| !targets_module(re));
+    exports.assigned_aliases.retain(|re| !targets_module(re));
 }
 
 /// Resolve `name` against the merged module set and, when it resolves to a module
@@ -903,6 +919,9 @@ impl LibraryCache {
         graph_only_stubs: &AHashSet<ModuleName>,
     ) {
         let module_names: AHashSet<ModuleName> = self.modules.iter().map(|m| m.name).collect();
+        let module_strs: AHashMap<&str, ModuleName> =
+            module_names.iter().map(|m| (m.as_str(), *m)).collect();
+        filter_module_re_exports(&mut self.exports, &module_strs);
 
         let mut class_bases = merged.class_bases;
         class_bases.fold(std::mem::take(&mut self.class_bases));
@@ -1050,7 +1069,7 @@ impl LibraryCache {
                 .iter()
                 .map(|module| (module.name, module.forwarded_params.as_slice())),
             needed_unqualified,
-            NameSearch::ProbeStr,
+            NameSearch::ProbeStr(&module_strs),
             &|module, local| re_exports_bodiless(&reexport_targets, &module_names, module, local),
             |module_name, metadata, range| {
                 module_errors
