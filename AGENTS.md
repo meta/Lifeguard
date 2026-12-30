@@ -137,6 +137,23 @@ Bullets, never prose. When unsure whether a line earns its place, cut it.
 Draft only (`jf submit -n`), reviewers `#lifeguard` — never put a diff up for review
 yourself.
 
+### Reviewing
+
+Check the warnings on every Lifeguard diff you review, not only the failures: most of these
+signals never block landing. For a stack, check each diff.
+
+```bash
+meta phabricator.diff batch-get --number=D<number> \
+    --include=comments,signals,ci-status --signals-status=actionable --output=json
+```
+
+- `comments` holds reviewers' comments plus AI review, lint and ServiceLab findings.
+- Reproduce an AI finding before acting on it; some are wrong. Fix it, or say why not.
+- `lifeguard-path-parity` is only a warning when its base fails too, which can hide a
+  regression. Compare the divergent modules with the base's using `compare-paths`.
+- For a ServiceLab regression, read the experiment's results and find the diff that costs it.
+- Report every warning you leave open, with the reason.
+
 ## Architecture
 
 `docs/architecture.md` has the full pipeline, module inventory and rationale.
