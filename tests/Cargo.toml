@@ -170,6 +170,6 @@ clap = { version = "4.6.10", features = ["derive", "env", "string", "unicode", "
 itertools = "0.16.0"
 lifeguard = { path = "../src" }
 ruff_text_size = "0.0.25"
-serde_json = { version = "1.0.157", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
+serde_json = { version = "1.0.158", features = ["alloc", "float_roundtrip", "raw_value", "unbounded_depth"] }
 starlark_map = "0.14.2"
 tempfile = "3.27.0"
