@@ -79,6 +79,14 @@ the comment: `# E: imported-var-argument  # E: unsafe-function-call`.
 | `run_analysis_on` | The pipeline over a `TestSources` you built yourself, e.g. one with injected parse errors. |
 | `TestSources::with_parse_errors` | Modules that should be treated as unparseable. |
 
+### Exhaustive specs
+
+`tests/specs/` holds a different kind of test: each states, independently of the code, what
+the reduce's resolver should answer (what runs, whichever library's copy of each module is
+loaded), and checks the real resolver against it over every case of a small grid. They build merged facts
+directly through `test_lib::SpecFacts` rather than from Python. Add one when a rule
+combines several facts in ways a handful of examples would not cover.
+
 ### Writing the Python
 
 Snippets must be valid Python. The harness strips the indentation common to

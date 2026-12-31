@@ -29,8 +29,10 @@ use crate::analyzer::AnalyzedModule;
 use crate::analyzer::analyze;
 use crate::cache::CachedModuleSafety;
 use crate::cache::CachedSafety;
+use crate::cache::ConstructorCallees;
 use crate::cache::LibraryCache;
 use crate::cache::MergedClassFacts;
+use crate::cache::MergedConstructorCallees;
 use crate::cache::ReduceWorkspace;
 use crate::commands::analyze_binary;
 use crate::commands::analyze_binary::AnalyzeBinaryArgs;
@@ -38,6 +40,7 @@ use crate::commands::analyze_library;
 use crate::commands::analyze_library::AnalyzeLibraryArgs;
 use crate::config::AnalysisConfig;
 use crate::effects::Effect;
+use crate::errors::ErrorKind;
 use crate::errors::SafetyError;
 use crate::exports::Exports;
 use crate::format::ErrorString;
@@ -52,8 +55,10 @@ use crate::module_parser::ParsedModule;
 use crate::module_parser::declared_stub_names;
 use crate::module_parser::parse_pyi_with_version;
 use crate::module_parser::parse_source_with_version;
+use crate::module_safety::FunctionSafetyInfo;
 use crate::module_safety::ModuleSafety;
 use crate::module_safety::SafetyResult;
+use crate::mro::ClassHierarchy;
 use crate::output::LifeGuardAnalysis;
 use crate::project;
 use crate::project::AnalysisMap;
@@ -62,6 +67,10 @@ use crate::project::SafetyMap;
 use crate::pyrefly::sys_info::PythonVersion;
 use crate::runner::Options;
 use crate::runner::default_python_version;
+use crate::safety_resolver::InheritedVerdictMap;
+use crate::safety_resolver::MergedFacts;
+use crate::safety_resolver::ReExportTargets;
+use crate::safety_resolver::SafetyResolver;
 use crate::source_map::AstResult;
 use crate::source_map::ModuleProvider;
 use crate::stubs::Stubs;
@@ -1816,6 +1825,79 @@ pub fn reduce_workspace_from_merged(
     merged: MergedClassFacts,
 ) -> ReduceWorkspace {
     ReduceWorkspace::from_merged(cache, graph_only_stubs, merged)
+}
+
+/// Merged facts as the reduce's resolver sees them, for the exhaustive specs in `tests/specs`,
+/// which build every small combination directly rather than through Python fixtures.
+#[derive(Default)]
+pub struct SpecFacts {
+    pub modules: AHashSet<ModuleName>,
+    pub by_module: AHashMap<ModuleName, AHashMap<String, FunctionSafetyInfo>>,
+    pub hierarchy: ClassHierarchy,
+    /// `(module, attr)` re-exports -> the `(module, attr)` each imports.
+    pub reexports: Vec<((ModuleName, String), (ModuleName, String))>,
+    /// Each library's record, folded as the reduce folds them.
+    pub constructor_callees: Vec<(ModuleName, ConstructorCallees)>,
+}
+
+impl SpecFacts {
+    fn with_resolver<T>(&self, f: impl FnOnce(&SafetyResolver<'_>) -> T) -> T {
+        // Destructured in full, so a new fact the resolver could read stops this compiling
+        // until the specs' grids decide how to cover it.
+        let ClassHierarchy {
+            bases: _,
+            variants: _,
+            partial_members: _,
+            partial_metaclasses: _,
+        } = &self.hierarchy;
+        let targets: ReExportTargets<'_> = self
+            .reexports
+            .iter()
+            .map(|((m, a), (tm, ta))| ((*m, a.as_str()), (*tm, ta.as_str())))
+            .collect();
+        let mut callees: AHashMap<ModuleName, MergedConstructorCallees> = AHashMap::default();
+        for (class, recorded) in &self.constructor_callees {
+            let ConstructorCallees {
+                metaclass: _,
+                mask: _,
+                extra: _,
+            } = recorded;
+            callees.entry(*class).or_default().add(recorded.clone());
+        }
+        let inherited = InheritedVerdictMap::new(&self.hierarchy, &self.modules, &self.by_module);
+        let resolver =
+            SafetyResolver::new(&self.modules, &self.by_module).with_merged_facts(MergedFacts {
+                inherited: &inherited,
+                constructor_callees: &callees,
+                reexport_targets: &targets,
+            });
+        f(&resolver)
+    }
+
+    /// Whether a call to `func_name` clears.
+    pub fn call_clears(&self, func_name: &str) -> bool {
+        self.with_resolver(|resolver| resolver.is_call_verified_safe(func_name))
+    }
+
+    /// Whether `@func_name(...)` clears.
+    pub fn decorator_call_clears(&self, func_name: &str) -> bool {
+        self.with_resolver(|resolver| resolver.is_decorator_call_verified_safe(func_name))
+    }
+
+    /// Whether a call constructing `class` from `caller` clears on its recorded callees;
+    /// `None` when no record applies.
+    pub fn recorded_constructor_clears(
+        &self,
+        class: ModuleName,
+        caller: ModuleName,
+    ) -> Option<bool> {
+        let error = SafetyError::new(
+            ErrorKind::UnsafeFunctionCall,
+            class.as_str().to_owned(),
+            ruff_text_size::TextRange::default(),
+        );
+        self.with_resolver(|resolver| resolver.recorded_constructor_clears(caller, &error))
+    }
 }
 
 #[cfg(test)]

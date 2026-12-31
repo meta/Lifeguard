@@ -169,6 +169,14 @@ pub(crate) struct SafetyResolver<'a> {
     graph_only_stubs: Option<&'a AHashSet<ModuleName>>,
 }
 
+/// The merged class and re-export facts every reduce-time resolver answers over.
+#[derive(Clone, Copy)]
+pub(crate) struct MergedFacts<'a> {
+    pub(crate) inherited: &'a InheritedVerdictMap<'a>,
+    pub(crate) constructor_callees: &'a AHashMap<ModuleName, MergedConstructorCallees>,
+    pub(crate) reexport_targets: &'a ReExportTargets<'a>,
+}
+
 /// `(module, attr)` a module re-exports -> the `(module, attr)` it imports.
 pub(crate) type ReExportTargets<'a> = AHashMap<(ModuleName, &'a str), (ModuleName, &'a str)>;
 
@@ -206,6 +214,19 @@ impl<'a> SafetyResolver<'a> {
             reexport_targets: None,
             graph_only_stubs: None,
         }
+    }
+
+    /// Attach every merged fact the reduce answers over. The reduce and the specs in
+    /// `tests/specs` both build their resolvers through this, so they cannot diverge.
+    pub(crate) fn with_merged_facts(self, facts: MergedFacts<'a>) -> Self {
+        let MergedFacts {
+            inherited,
+            constructor_callees,
+            reexport_targets,
+        } = facts;
+        self.with_inherited(inherited)
+            .with_constructor_callees(constructor_callees)
+            .with_reexport_targets(reexport_targets)
     }
 
     pub(crate) fn with_inherited(mut self, inherited: &'a InheritedVerdictMap<'a>) -> Self {

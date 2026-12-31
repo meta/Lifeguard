@@ -67,6 +67,7 @@ use crate::resolution::unqualified_index_key;
 use crate::runner::warn_unknown_main_module;
 use crate::safety_resolver::DecoratorVerdictMap;
 use crate::safety_resolver::InheritedVerdictMap;
+use crate::safety_resolver::MergedFacts;
 use crate::safety_resolver::ReExportTargets;
 use crate::safety_resolver::SafetyResolver;
 use crate::safety_resolver::re_exports_bodiless;
@@ -322,9 +323,7 @@ struct ResolutionContext<'a> {
     resolved_by_module: &'a AHashMap<ModuleName, AHashSet<ModuleName>>,
     func_safety_by_module: &'a AHashMap<ModuleName, AHashMap<String, FunctionSafetyInfo>>,
     hierarchy: &'a ClassHierarchy,
-    inherited: &'a InheritedVerdictMap<'a>,
-    constructor_callees: &'a AHashMap<ModuleName, MergedConstructorCallees>,
-    reexport_targets: &'a ReExportTargets<'a>,
+    facts: MergedFacts<'a>,
     graph_only_stubs: &'a AHashSet<ModuleName>,
 }
 
@@ -336,9 +335,7 @@ impl<'a> ResolutionContext<'a> {
         globally_safe: &'a AHashSet<String>,
     ) -> SafetyResolver<'a> {
         SafetyResolver::with_safe_index(modules, self.func_safety_by_module, globally_safe)
-            .with_inherited(self.inherited)
-            .with_constructor_callees(self.constructor_callees)
-            .with_reexport_targets(self.reexport_targets)
+            .with_merged_facts(self.facts)
             .with_graph_only_stubs(self.graph_only_stubs)
     }
 }
@@ -543,9 +540,7 @@ impl LibraryCache {
             DecoratorVerdictMap::new(ctx.module_names, ctx.func_safety_by_module);
         let whole_program = decorator_verdicts
             .resolver(&outcome.globally_safe)
-            .with_inherited(ctx.inherited)
-            .with_constructor_callees(ctx.constructor_callees)
-            .with_reexport_targets(ctx.reexport_targets)
+            .with_merged_facts(ctx.facts)
             .with_graph_only_stubs(ctx.graph_only_stubs);
         let promoted: AHashSet<(ModuleName, String)> = outcome.promoted.iter().cloned().collect();
 
@@ -599,7 +594,7 @@ impl LibraryCache {
         // `factory.make`. Looking up the alias alone misses, the candidate is
         // dropped, and dropping one is a false-safe -- no error is emitted for a
         // getter that is unsafe.
-        let reexport_targets = ctx.reexport_targets;
+        let reexport_targets = ctx.facts.reexport_targets;
         let resolver = SafetyResolver::with_safe_index(
             ctx.module_names,
             ctx.func_safety_by_module,
@@ -988,6 +983,11 @@ impl LibraryCache {
         // A library's map only sees its own packages' bindings; the merged cache has all of them.
         let package_bindings = self.package_bound_implicit_imports(&exports.re_exports);
         let inherited = InheritedVerdictMap::new(&hierarchy, &module_names, &func_safety_by_module);
+        let facts = MergedFacts {
+            inherited: &inherited,
+            constructor_callees: &constructor_callees,
+            reexport_targets: &reexport_targets,
+        };
         let resolved_by_module: AHashMap<ModuleName, AHashSet<ModuleName>> = self
             .modules
             .par_iter_mut()
@@ -1037,9 +1037,7 @@ impl LibraryCache {
                 let caller = module.name;
                 if let CachedSafety::Ok(ref mut safety) = module.safety {
                     let resolver = SafetyResolver::new(&resolved_modules, &func_safety_by_module)
-                        .with_inherited(&inherited)
-                        .with_constructor_callees(&constructor_callees)
-                        .with_reexport_targets(&reexport_targets)
+                        .with_merged_facts(facts)
                         .with_graph_only_stubs(graph_only_stubs);
                     // A recorded constructor callee outranks the class's
                     // aggregate verdict here too, or the error is gone before
@@ -1094,9 +1092,11 @@ impl LibraryCache {
             resolved_by_module: &resolved_by_module,
             func_safety_by_module: &func_safety_by_module,
             hierarchy: &hierarchy,
-            inherited: &inherited,
-            constructor_callees: &constructor_callees,
-            reexport_targets: &reexport_targets,
+            facts: MergedFacts {
+                inherited: &inherited,
+                constructor_callees: &constructor_callees,
+                reexport_targets: &reexport_targets,
+            },
             graph_only_stubs,
         };
         self.apply_class_creations(&ctx, &class_metaclasses);

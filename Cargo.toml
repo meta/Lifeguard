@@ -3,7 +3,7 @@ cxx = { git = "https://github.com/facebookexperimental/cxx.git", rev = "b835645d
 cxx-build = { git = "https://github.com/facebookexperimental/cxx.git", rev = "b835645da52253df462725516fbd460ef000d496" }
 
 [workspace]
-members = ["resources", "src", "tests", "tests/e2e"]
+members = ["resources", "src", "tests", "tests/e2e", "tests/specs"]
 exclude = ["pyrefly"]
 resolver = "3"
 
